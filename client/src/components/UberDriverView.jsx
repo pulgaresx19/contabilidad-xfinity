@@ -17,6 +17,13 @@ import { getOrderRemark, getOrderFieldBadges, getBoreInfo, formatCableType } fro
 import { useTheme } from '../context/ThemeContext';
 import EmptyStateCard from './EmptyStateCard';
 import DayFinancialModal from './DayFinancialModal';
+import {
+  DEFAULT_LNG_LAT,
+  getEstimatedDrivingMiles,
+  getBestPairMiles,
+  calculateTotalTripMiles,
+  optimizeStopsSequence
+} from '../utils/routeOptimizer';
 
 const MAPBOX_ACCESS_TOKEN = MAPBOX_TOKEN;
 mapboxgl.accessToken = MAPBOX_ACCESS_TOKEN;
@@ -42,114 +49,6 @@ const MAP_THEMES = {
     description: 'Fotos aéreas para postes y acometidas'
   }
 };
-
-// Fast distance calculation (Haversine with 1.25 road curvature factor)
-function getEstimatedDrivingMiles(lat1, lon1, lat2, lon2) {
-  if (!lat1 || !lon1 || !lat2 || !lon2) return 0;
-  const R = 3958.8;
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-    Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c * 1.25;
-}
-
-// Helper to get cached real road miles if available, otherwise Haversine road estimate
-function getBestPairMiles(lat1, lng1, lat2, lng2, routeCache = null) {
-  if (!lat1 || !lng1 || !lat2 || !lng2) return 0;
-  if (routeCache) {
-    const key = `${Number(lng1).toFixed(5)},${Number(lat1).toFixed(5)}->${Number(lng2).toFixed(5)},${Number(lat2).toFixed(5)}`;
-    const cached = routeCache.get(key);
-    if (cached && cached.shortest && cached.shortest.miles > 0) {
-      return cached.shortest.miles;
-    }
-  }
-  return getEstimatedDrivingMiles(lat1, lng1, lat2, lng2);
-}
-
-// Calculate total driving distance for a full journey
-function calculateTotalTripMiles(ordersList, startPoint, routeCache = null) {
-  if (!ordersList || ordersList.length === 0) return 0;
-  let total = 0;
-  let prev = startPoint;
-  for (const ord of ordersList) {
-    if (ord.latitude && ord.longitude) {
-      if (prev && prev.lat && prev.lng) {
-        total += getBestPairMiles(prev.lat, prev.lng, ord.latitude, ord.longitude, routeCache);
-      }
-      prev = { lat: ord.latitude, lng: ord.longitude };
-    }
-  }
-  return total;
-}
-
-// Smart Travesía Optimizer: Keeps completed/cancelled jobs locked at top and optimizes remaining pending stops
-function optimizeStopsSequence(ordersList, startPoint, mode = 'nearest', routeCache = null) {
-  if (!ordersList || ordersList.length <= 1) return ordersList;
-
-  const isDone = (o) => o.status === 'Completado' || o.status === 'No Realizado';
-  const doneOrders = ordersList.filter(isDone);
-  const pendingOrders = ordersList.filter(o => !isDone(o));
-
-  // If there are both finished jobs and pending jobs, keep finished jobs locked at the top
-  const shouldLockDone = doneOrders.length > 0 && pendingOrders.length > 0;
-  const lockedPrefix = shouldLockDone ? doneOrders : [];
-  const poolToOptimize = shouldLockDone ? pendingOrders : ordersList;
-
-  const valid = poolToOptimize.filter(o => o.latitude && o.longitude);
-  const invalid = poolToOptimize.filter(o => !o.latitude || !o.longitude);
-
-  if (valid.length <= 1) {
-    return [...lockedPrefix, ...valid, ...invalid].map((ord, idx) => ({
-      ...ord,
-      route_order: idx + 1
-    }));
-  }
-
-  // Determine starting position for the next pending stop
-  const lastLockedWithCoords = [...lockedPrefix].reverse().find(o => o.latitude && o.longitude);
-  let currentPos = startPoint || (
-    lastLockedWithCoords
-      ? { lat: lastLockedWithCoords.latitude, lng: lastLockedWithCoords.longitude }
-      : (valid[0] ? { lat: valid[0].latitude, lng: valid[0].longitude } : null)
-  );
-
-  const unvisited = [...valid];
-  const optimized = [];
-
-  while (unvisited.length > 0) {
-    let bestIdx = 0;
-    let minDistance = Infinity;
-
-    for (let i = 0; i < unvisited.length; i++) {
-      const ord = unvisited[i];
-      const dist = currentPos 
-        ? getBestPairMiles(currentPos.lat, currentPos.lng, ord.latitude, ord.longitude, routeCache)
-        : 0;
-      if (dist < minDistance) {
-        minDistance = dist;
-        bestIdx = i;
-      }
-    }
-
-    const nextStop = unvisited.splice(bestIdx, 1)[0];
-    optimized.push(nextStop);
-    currentPos = { lat: nextStop.latitude, lng: nextStop.longitude };
-  }
-
-  const finalValid = mode === 'furthest' ? [...optimized].reverse() : optimized;
-
-  return [...lockedPrefix, ...finalValid, ...invalid].map((ord, idx) => ({
-    ...ord,
-    route_order: idx + 1
-  }));
-}
-
-// Default coordinate center: Skokie / Chicago
-const DEFAULT_LNG_LAT = [-87.734557, 42.033592];
 
 export default function UberDriverView({
   orders = [],
@@ -268,7 +167,7 @@ export default function UberDriverView({
   const framedOrderIdRef = useRef(null);
   const [showFinancialModal, setShowFinancialModal] = useState(false);
 
-  // Reset free exploration, filters, and framed order when activeDate changes
+  // Reset free exploration, filters, and framed order when activeDate changes or orders reload
   useEffect(() => {
     userHasPannedMapRef.current = false;
     setIsUserPanned(false);
@@ -278,9 +177,16 @@ export default function UberDriverView({
     setOverlayStatusFilter('ALL');
     try {
       const saved = localStorage.getItem(`travesia_mode_${activeDate}`) || 'none';
-      setOptimizationMode(saved);
-    } catch (_) {}
-  }, [activeDate]);
+      const hasRoute = Array.isArray(orders) && orders.some(o => Number(o.route_order) > 0);
+      const effectiveMode = hasRoute ? saved : 'none';
+      setOptimizationMode(effectiveMode);
+      if (!hasRoute && saved !== 'none') {
+        localStorage.setItem(`travesia_mode_${activeDate}`, 'none');
+      }
+    } catch (_) {
+      setOptimizationMode('none');
+    }
+  }, [activeDate, orders]);
 
   // Date picker ref for direct calendar jump
   const dateInputRef = useRef(null);
@@ -358,7 +264,9 @@ export default function UberDriverView({
   const [hasOrderChanged, setHasOrderChanged] = useState(false);
   const [optimizationMode, setOptimizationMode] = useState(() => {
     try {
-      return localStorage.getItem(`travesia_mode_${activeDate}`) || 'none';
+      const saved = localStorage.getItem(`travesia_mode_${activeDate}`) || 'none';
+      const hasRoute = Array.isArray(orders) && orders.some(o => Number(o.route_order) > 0);
+      return hasRoute ? saved : 'none';
     } catch (_) {
       return 'none';
     }
@@ -2106,6 +2014,13 @@ export default function UberDriverView({
     try {
       savedMode = localStorage.getItem(`travesia_mode_${activeDate}`) || 'none';
     } catch (_) {}
+    const hasRoute = activeOrders.some(o => Number(o.route_order) > 0);
+    if (!hasRoute && savedMode !== 'none') {
+      savedMode = 'none';
+      try {
+        localStorage.setItem(`travesia_mode_${activeDate}`, 'none');
+      } catch (_) {}
+    }
     setOptimizationMode(savedMode);
     setHasOrderChanged(false);
     setOptimizedNotice(null);
@@ -2351,6 +2266,10 @@ export default function UberDriverView({
         setTempOrdersList([...originalManualListRef.current]);
         setLiveOrders([...originalManualListRef.current]);
         await applyOrdersSequenceLive(originalManualListRef.current);
+        const firstStop = originalManualListRef.current.find(o => o.status === 'Pendiente') || originalManualListRef.current[0];
+        if (firstStop) {
+          handleSelectJob(firstStop);
+        }
       }
       return;
     }
@@ -2385,6 +2304,12 @@ export default function UberDriverView({
 
     // Apply live immediately to live map and state!
     await applyOrdersSequenceLive(newSequence);
+
+    // Seleccionar automáticamente el ítem #1 de la nueva secuencia organizada
+    const firstStop = newSequence.find(o => o.status === 'Pendiente') || newSequence[0];
+    if (firstStop) {
+      handleSelectJob(firstStop);
+    }
   };
 
   const handleAutoOptimizeTrip = () => handleToggleOptimization('nearest');
@@ -2407,24 +2332,19 @@ export default function UberDriverView({
       } catch (_) {}
       setShowDayJobsOverlay(false);
 
-      // Keep or refresh selected order with its new sequence position
-      if (selectedOrder) {
-        const matchingCurrent = finalSequence.find(o => String(o.id) === String(selectedOrder.id));
-        if (matchingCurrent) {
-          handleSelectJob(matchingCurrent);
-        } else if (finalSequence[0]) {
-          handleSelectJob(finalSequence[0]);
-        }
-      } else if (finalSequence[0]) {
-        handleSelectJob(finalSequence[0]);
+      // Seleccionar automáticamente el ítem número 1 de la nueva ruta organizada
+      const firstStop = finalSequence.find(o => o.status === 'Pendiente') || finalSequence[0];
+      if (firstStop) {
+        handleSelectJob(firstStop);
       }
     } catch (err) {
       console.error('Error guardando travesía:', err);
       if (onOrderUpdated) await onOrderUpdated();
       setHasOrderChanged(false);
       setShowDayJobsOverlay(false);
-      if (tempOrdersList[0]) {
-        handleSelectJob(tempOrdersList[0]);
+      const fallbackStop = tempOrdersList.find(o => o.status === 'Pendiente') || tempOrdersList[0];
+      if (fallbackStop) {
+        handleSelectJob(fallbackStop);
       }
     } finally {
       setIsSavingTrip(false);

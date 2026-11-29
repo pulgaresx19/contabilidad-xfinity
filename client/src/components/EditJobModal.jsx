@@ -169,6 +169,7 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
   const [adjustmentReason, setAdjustmentReason] = useState('');
 
   const [photos, setPhotos] = useState([]);
+  const [deletedPhotoIds, setDeletedPhotoIds] = useState([]);
   const [loadingPhotos, setLoadingPhotos] = useState(false);
   const [previewPhoto, setPreviewPhoto] = useState(null);
 
@@ -237,7 +238,8 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
       setSuggestions([]);
       setShowSuggestions(false);
 
-      // Cargar fotos de evidencia asociadas al trabajo
+      // Cargar fotos de evidencia asociadas al trabajo y resetear eliminaciones pendientes
+      setDeletedPhotoIds([]);
       const initialPhotos = Array.isArray(order.photos) ? order.photos : [];
       setPhotos(initialPhotos);
 
@@ -323,9 +325,10 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
         const photoRes = await fetch(`/api/orders/${targetId}/photos`);
         if (photoRes.ok) {
           const fresh = await photoRes.json();
-          if (Array.isArray(fresh.photos)) setPhotos(fresh.photos);
+          if (Array.isArray(fresh.photos)) {
+            setPhotos(fresh.photos.filter(p => !deletedPhotoIds.includes(p.id) && !deletedPhotoIds.includes(String(p.id))));
+          }
         }
-        if (onJobUpdated) onJobUpdated();
       }
     } catch (err) {
       console.error('Error subiendo fotos:', err);
@@ -334,17 +337,20 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
     }
   };
 
-  const handleDeletePhoto = async (photoId, e) => {
+  const handleDeletePhoto = (photoId, e) => {
     e.stopPropagation();
+    if (!photoId) return;
     if (!window.confirm('¿Eliminar esta foto de evidencia?')) return;
-    try {
-      const res = await fetch(`/api/photos/${photoId}`, { method: 'DELETE' });
-      if (res.ok) {
-        setPhotos(prev => prev.filter(p => p.id !== photoId));
-        if (onJobUpdated) onJobUpdated();
-      }
-    } catch (err) {
-      console.error('Error eliminando foto:', err);
+    
+    // 1. Quitarla de la vista de inmediato dentro de este modal
+    setPhotos(prev => prev.filter(p => p.id !== photoId && String(p.id) !== String(photoId)));
+    
+    // 2. Marcarla como pendiente de eliminación (se ejecutará físicamente solo si se presiona Guardar cambios)
+    setDeletedPhotoIds(prev => [...prev, photoId]);
+
+    // 3. Si estaba en preview de imagen completa, cerrarlo
+    if (previewPhoto) {
+      setPreviewPhoto(null);
     }
   };
 
@@ -388,6 +394,13 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
     setError(null);
 
     try {
+      // 1. Eliminar físicamente del servidor las fotos que fueron marcadas para eliminar en este modal
+      if (deletedPhotoIds.length > 0) {
+        await Promise.allSettled(
+          deletedPhotoIds.map(pid => fetch(`/api/photos/${pid}`, { method: 'DELETE' }))
+        );
+      }
+
       let lat = formData.latitude;
       let lng = formData.longitude;
 

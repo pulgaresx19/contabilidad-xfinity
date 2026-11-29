@@ -461,7 +461,10 @@ export default function TodayView({
   };
 
   const handleDeleteCancelDetailPhoto = async (photoId) => {
+    if (!photoId) return;
     if (!confirm('¿Eliminar esta foto de constancia?')) return;
+    // Eliminación inmediata de la vista (optimista)
+    setCancelDetailPhotos(prev => prev.filter(p => p.id !== photoId && String(p.id) !== String(photoId)));
     try {
       const res = await fetch(`/api/photos/${photoId}`, { method: 'DELETE' });
       if (res.ok) {
@@ -1924,7 +1927,7 @@ export default function TodayView({
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="text-[10px] font-bold text-slate-300 uppercase tracking-wider block">
-                    Fotos del Obstáculo (Sello GPS & Hora):
+                    Fotos del Obstáculo:
                   </label>
                   {cancelPhotoPreviews.length > 0 && (
                     <span className="text-[10px] font-bold text-rose-400 bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 rounded-lg">

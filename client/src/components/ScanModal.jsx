@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Camera, Check, AlertCircle, Trash2, Plus, X, Eye,
   Image as ImageIcon, MapPin, Ruler, Maximize2, Phone, CheckCircle2, Sparkles,
-  ChevronDown, ChevronRight
+  ChevronDown, ChevronRight, Route, ArrowUpDown, Loader2
 } from 'lucide-react';
 import { getLocalDateStr, normalizeDateStr } from '../utils/dateUtils';
 import { interactWithAuraCore } from '../services/auraService';
@@ -12,6 +12,8 @@ import ZoomableImageViewer from './ZoomableImageViewer';
 import BadgeDetailModal from './BadgeDetailModal';
 import AiDeductionGuideModal from './AiDeductionGuideModal';
 import { calcOrderRate as computeOrderRate, normalizeRateCard, DEFAULT_RATE_CARD } from '../utils/rateUtils';
+import { geocodeAddressWithMapbox } from '../utils/mapboxGeocode';
+import { DEFAULT_LNG_LAT, optimizeStopsSequence } from '../utils/routeOptimizer';
 
 export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech }) {
   const [sheetDate, setSheetDate] = useState(() => getLocalDateStr());
@@ -31,6 +33,9 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
   const [scanning, setScanning] = useState(false);
   const [scanStatus, setScanStatus] = useState('idle'); // 'idle' | 'scanning' | 'success' | 'error'
   const [extractedOrders, setExtractedOrders] = useState([]);
+  const [scanRouteMode, setScanRouteMode] = useState('none'); // 'none' | 'nearest' | 'furthest'
+  const [organizingRoute, setOrganizingRoute] = useState(false);
+  const originalScanOrdersRef = useRef([]);
   const [rawAiText, setRawAiText] = useState('');
   const [showRawText, setShowRawText] = useState(false);
   const [showFullPhoto, setShowFullPhoto] = useState(false);
@@ -63,6 +68,9 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
     setScanStatus('idle');
     setSaving(false);
     setExtractedOrders([]);
+    setScanRouteMode('none');
+    setOrganizingRoute(false);
+    originalScanOrdersRef.current = [];
     setExpandedRateMap({});
     setRawAiText('');
     setShowRawText(false);
@@ -239,97 +247,99 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
         setSheetDate(detectedDate);
       }
       setRawAiText(extractedText);
-      setExtractedOrders(
-        ordersFound.map((o, idx) => {
-          const rawNotesStr = String(o.raw_notes || '');
-          const detectedNeighbor = (() => {
-            if (o.neighbor_notice && o.neighbor_notice !== 'N') return String(o.neighbor_notice).toUpperCase();
-            const m = rawNotesStr.match(/\b(?:NBR|NB)[:\s]*([A-Za-z0-9]+)\b/i);
-            if (m) return m[1].toUpperCase();
-            if (/\bNB\b/i.test(rawNotesStr)) return 'N';
-            return o.neighbor_notice || 'N';
-          })();
+      const mappedOrders = ordersFound.map((o, idx) => {
+        const rawNotesStr = String(o.raw_notes || '');
+        const detectedNeighbor = (() => {
+          if (o.neighbor_notice && o.neighbor_notice !== 'N') return String(o.neighbor_notice).toUpperCase();
+          const m = rawNotesStr.match(/\b(?:NBR|NB)[:\s]*([A-Za-z0-9]+)\b/i);
+          if (m) return m[1].toUpperCase();
+          if (/\bNB\b/i.test(rawNotesStr)) return 'N';
+          return o.neighbor_notice || 'N';
+        })();
 
-          const detectedPremise = (() => {
-            const list = [];
-            const initialList = String(o.premise_access || '').split(/[,/]/).map(s => s.trim().toUpperCase()).filter(s => s && s !== 'N');
-            initialList.forEach(item => { if (!list.includes(item)) list.push(item); });
+        const detectedPremise = (() => {
+          const list = [];
+          const initialList = String(o.premise_access || '').split(/[,/]/).map(s => s.trim().toUpperCase()).filter(s => s && s !== 'N');
+          initialList.forEach(item => { if (!list.includes(item)) list.push(item); });
 
-            const paNotes = (rawNotesStr + ' ' + (o.raw_notes || '')).replace(/CALL\s*FIRST/ig, '');
-            if (/RQHM/i.test(paNotes) && !list.includes('RQHM')) list.push('RQHM');
-            if (/\bDOGS?\b/i.test(paNotes) && !list.includes('DOG')) list.push('DOG');
-            if (/(?:GATE|LOCK|CANDADO|PORT[OÓ]N)/i.test(paNotes) && !list.includes('GATE')) list.push('GATE');
-            if (/\bCALL\b/i.test(paNotes) && !list.includes('CALL')) list.push('CALL');
-            if ((/\bFREE\b/i.test(paNotes) || /\bLIBRE\b/i.test(paNotes)) && !list.includes('FREE')) list.push('FREE');
+          const paNotes = (rawNotesStr + ' ' + (o.raw_notes || '')).replace(/CALL\s*FIRST/ig, '');
+          if (/RQHM/i.test(paNotes) && !list.includes('RQHM')) list.push('RQHM');
+          if (/\bDOGS?\b/i.test(paNotes) && !list.includes('DOG')) list.push('DOG');
+          if (/(?:GATE|LOCK|CANDADO|PORT[OÓ]N)/i.test(paNotes) && !list.includes('GATE')) list.push('GATE');
+          if (/\bCALL\b/i.test(paNotes) && !list.includes('CALL')) list.push('CALL');
+          if ((/\bFREE\b/i.test(paNotes) || /\bLIBRE\b/i.test(paNotes)) && !list.includes('FREE')) list.push('FREE');
 
-            return list.length > 0 ? list.join(',') : (o.premise_access || 'N');
-          })();
+          return list.length > 0 ? list.join(',') : (o.premise_access || 'N');
+        })();
 
-          const isPriorityRow = Boolean(o.is_priority || priorityRowIndices.includes(idx));
-          const parsedRoadFt = parseFloat(o.road_bore_ft) || 0;
+        const isPriorityRow = Boolean(o.is_priority || priorityRowIndices.includes(idx));
+        const parsedRoadFt = parseFloat(o.road_bore_ft) || 0;
 
-          const normalizedBore = (() => {
-            const rawBoreSrc = (o.bore_type && o.bore_type !== 'N') ? String(o.bore_type) : (rawNotesStr.match(/B[O0]RE[:\s.\-_]*([^/\n\r]+?)(?=\/|\bTEMP|\bObst|\bPrem|\bNBR|$)/i)?.[1] || String(o.bore_type || 'N'));
-            const s = rawBoreSrc.toUpperCase();
-            const parts = [];
-            const swM = s.match(/(?:SW|SV|SIDEWALK)[:\s.\-_]*(\d+)?/);
-            if (swM) {
-              const qty = swM[1] ? parseInt(swM[1], 10) : 1;
-              if (qty > 0) parts.push(`SW:${qty}`);
-            }
-            const dwM = s.match(/(?:DW|DV|DRIVEWAY)[:\s.\-_]*(\d+)?/);
-            if (dwM) {
-              const qty = dwM[1] ? parseInt(dwM[1], 10) : 1;
-              if (qty > 0) parts.push(`DW:${qty}`);
-            }
-            const rdM = s.match(/(?:RD|ROAD)[:\s.\-_]*(\d+)?/);
-            if (rdM) {
-              const qty = rdM[1] ? parseInt(rdM[1], 10) : 1;
-              if (qty > 0) parts.push(`RD:${qty}`);
-            }
-            return parts.length > 0 ? parts.join(',') : 'N';
-          })();
+        const normalizedBore = (() => {
+          const rawBoreSrc = (o.bore_type && o.bore_type !== 'N') ? String(o.bore_type) : (rawNotesStr.match(/B[O0]RE[:\s.\-_]*([^/\n\r]+?)(?=\/|\bTEMP|\bObst|\bPrem|\bNBR|$)/i)?.[1] || String(o.bore_type || 'N'));
+          const s = rawBoreSrc.toUpperCase();
+          const parts = [];
+          const swM = s.match(/(?:SW|SV|SIDEWALK)[:\s.\-_]*(\d+)?/);
+          if (swM) {
+            const qty = swM[1] ? parseInt(swM[1], 10) : 1;
+            if (qty > 0) parts.push(`SW:${qty}`);
+          }
+          const dwM = s.match(/(?:DW|DV|DRIVEWAY)[:\s.\-_]*(\d+)?/);
+          if (dwM) {
+            const qty = dwM[1] ? parseInt(dwM[1], 10) : 1;
+            if (qty > 0) parts.push(`DW:${qty}`);
+          }
+          const rdM = s.match(/(?:RD|ROAD)[:\s.\-_]*(\d+)?/);
+          if (rdM) {
+            const qty = rdM[1] ? parseInt(rdM[1], 10) : 1;
+            if (qty > 0) parts.push(`RD:${qty}`);
+          }
+          return parts.length > 0 ? parts.join(',') : 'N';
+        })();
 
-          const cableSource = `${o.cable_type || ''} ${rawNotesStr}`;
-          const normalizedCable = /EP[O0]N|FIBER|FIBRA|FTTH|OPTIC/i.test(cableSource)
-            ? 'EPON'
-            : /11|RG[- ]?M|RG[- ]?II/i.test(String(o.cable_type || ''))
-            ? 'RG-11'
-            : 'RG-6';
+        const cableSource = `${o.cable_type || ''} ${rawNotesStr}`;
+        const normalizedCable = /EP[O0]N|FIBER|FIBRA|FTTH|OPTIC/i.test(cableSource)
+          ? 'EPON'
+          : /11|RG[- ]?M|RG[- ]?II/i.test(String(o.cable_type || ''))
+          ? 'RG-11'
+          : 'RG-6';
 
-          return {
-            ...o,
-            work_date: normalizeDateStr(o.work_date || detectedDate) || detectedDate,
-            tech_id: String(o.tech_id || techId || 'Javier (P0G1)').trim(),
-            job_id: String(o.job_id || '').trim(),
-            address: String(o.address || '').trim(),
-            is_priority: isPriorityRow ? 1 : 0,
-            city: String(o.city || '').trim(),
-            zip_code: String(o.zip_code || '').trim(),
-            phone: String(o.phone || '').trim(),
-            drop_footage: parseFloat(o.drop_footage) || 0,
-            cable_type: normalizedCable,
-            bore_type: normalizedBore,
-            road_bore_ft: parsedRoadFt,
-            obstacles: (() => {
-              const rawObs = String(o.obstacles || '').toUpperCase();
-              const obsList = [];
-              if (/LANDSC|LANS|LANDS|\bLA\b|\bL\b/i.test(rawObs) || /LANDSC|LANDS|LANS/i.test(rawNotesStr)) obsList.push('LANDSC');
-              if (/SPRKLR|SPRKL|SPRKR/i.test(rawObs) || /SPRKLR|SPRKL/i.test(rawNotesStr)) obsList.push('SPRKL');
-              if (/DGFEN|\bDG\b/i.test(rawObs) || /DGFEN/i.test(rawNotesStr)) obsList.push('DGFEN');
-              if (/PRIVLITE|PRIV/i.test(rawObs) || /PRIVLITE/i.test(rawNotesStr)) obsList.push('PRIVLITE');
-              return obsList.length > 0 ? obsList.join(',') : (o.obstacles || 'N');
-            })(),
-            is_temp: o.is_temp ? 1 : (/TEMP[:\s.\-_]*Y/i.test(rawNotesStr) ? 1 : 0),
-            premise_access: detectedPremise,
-            neighbor_notice: detectedNeighbor,
-            rate_calculated: calcOrderRate(o.drop_footage, normalizedBore, false, parsedRoadFt),
-            status: 'Pendiente',
-            payment_status: 'Pendiente',
-            raw_notes: cleanRawNotes(rawNotesStr) || (rawNotesStr && !/^(?:N|NO|NONE|NULL)$/i.test(rawNotesStr.trim()) ? rawNotesStr.trim() : '')
-          };
-        })
-      );
+        return {
+          ...o,
+          work_date: normalizeDateStr(o.work_date || detectedDate) || detectedDate,
+          tech_id: String(o.tech_id || techId || 'Javier (P0G1)').trim(),
+          job_id: String(o.job_id || '').trim(),
+          address: String(o.address || '').trim(),
+          is_priority: isPriorityRow ? 1 : 0,
+          city: String(o.city || '').trim(),
+          zip_code: String(o.zip_code || '').trim(),
+          phone: String(o.phone || '').trim(),
+          drop_footage: parseFloat(o.drop_footage) || 0,
+          cable_type: normalizedCable,
+          bore_type: normalizedBore,
+          road_bore_ft: parsedRoadFt,
+          obstacles: (() => {
+            const rawObs = String(o.obstacles || '').toUpperCase();
+            const obsList = [];
+            if (/LANDSC|LANS|LANDS|\bLA\b|\bL\b/i.test(rawObs) || /LANDSC|LANDS|LANS/i.test(rawNotesStr)) obsList.push('LANDSC');
+            if (/SPRKLR|SPRKL|SPRKR/i.test(rawObs) || /SPRKLR|SPRKL/i.test(rawNotesStr)) obsList.push('SPRKL');
+            if (/DGFEN|\bDG\b/i.test(rawObs) || /DGFEN/i.test(rawNotesStr)) obsList.push('DGFEN');
+            if (/PRIVLITE|PRIV/i.test(rawObs) || /PRIVLITE/i.test(rawNotesStr)) obsList.push('PRIVLITE');
+            return obsList.length > 0 ? obsList.join(',') : (o.obstacles || 'N');
+          })(),
+          is_temp: o.is_temp ? 1 : (/TEMP[:\s.\-_]*Y/i.test(rawNotesStr) ? 1 : 0),
+          premise_access: detectedPremise,
+          neighbor_notice: detectedNeighbor,
+          rate_calculated: calcOrderRate(o.drop_footage, normalizedBore, false, parsedRoadFt),
+          status: 'Pendiente',
+          payment_status: 'Pendiente',
+          raw_notes: cleanRawNotes(rawNotesStr) || (rawNotesStr && !/^(?:N|NO|NONE|NULL)$/i.test(rawNotesStr.trim()) ? rawNotesStr.trim() : '')
+        };
+      });
+
+      setExtractedOrders(mappedOrders);
+      originalScanOrdersRef.current = [...mappedOrders];
+      setScanRouteMode('none');
       if (aiNeedsConfirmation && aiNote) {
         setMessage({
           type: 'warning',
@@ -367,30 +377,96 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
   };
 
   const addBlankOrder = () => {
-    setExtractedOrders((prev) => [
-      ...prev,
-      {
-        work_date: sheetDate,
-        tech_id: techId,
-        job_id: '',
-        address: '',
-        city: '',
-        zip_code: '',
-        phone: '',
-        drop_footage: 100,
-        cable_type: 'RG-6',
-        bore_type: 'N',
-        obstacles: 'N',
-        is_priority: 0,
-        premise_access: 'N',
-        neighbor_notice: 'N',
-        is_temp: 0,
-        rate_calculated: 100,
-        status: 'Pendiente',
-        payment_status: 'Pendiente',
-        raw_notes: ''
+    const newBlank = {
+      work_date: sheetDate,
+      tech_id: techId,
+      job_id: '',
+      address: '',
+      city: '',
+      zip_code: '',
+      phone: '',
+      drop_footage: 100,
+      cable_type: 'RG-6',
+      bore_type: 'N',
+      obstacles: 'N',
+      is_priority: 0,
+      premise_access: 'N',
+      neighbor_notice: 'N',
+      is_temp: 0,
+      rate_calculated: 100,
+      status: 'Pendiente',
+      payment_status: 'Pendiente',
+      raw_notes: ''
+    };
+    setExtractedOrders((prev) => {
+      const next = [...prev, newBlank];
+      if (scanRouteMode === 'none') {
+        originalScanOrdersRef.current = next;
       }
-    ]);
+      return next;
+    });
+  };
+
+  // Reordenar ruta directamente desde el escáner (Más cercano o Más lejano)
+  const handleSortExtracted = async (targetMode) => {
+    if (extractedOrders.length <= 1 || organizingRoute) return;
+
+    // Si toca el modo ya activo, desactiva y regresa al orden original del escáner
+    if (scanRouteMode === targetMode) {
+      if (originalScanOrdersRef.current && originalScanOrdersRef.current.length > 0) {
+        setExtractedOrders([...originalScanOrdersRef.current]);
+      }
+      setScanRouteMode('none');
+      return;
+    }
+
+    // Guarda el orden original inicial si venimos de 'none'
+    if (scanRouteMode === 'none' || originalScanOrdersRef.current.length === 0) {
+      originalScanOrdersRef.current = [...extractedOrders];
+    }
+
+    setOrganizingRoute(true);
+    try {
+      // 1. Geocodifica direcciones que falten en paralelo con Mapbox
+      const geocodedOrders = await Promise.all(
+        extractedOrders.map(async (ord) => {
+          if (ord.latitude && ord.longitude) return ord;
+          try {
+            const geo = await geocodeAddressWithMapbox(ord.address, ord.city, ord.zip_code);
+            if (geo && geo.lat && geo.lng) {
+              return { ...ord, latitude: geo.lat, longitude: geo.lng };
+            }
+          } catch (_) {}
+          return ord;
+        })
+      );
+
+      // 2. Obtiene coordenadas GPS del usuario (fallback a Chicago / Skokie DEFAULT_LNG_LAT)
+      let userOrigin = { lat: DEFAULT_LNG_LAT[1], lng: DEFAULT_LNG_LAT[0] };
+      if (typeof navigator !== 'undefined' && navigator.geolocation) {
+        try {
+          const pos = await new Promise((resolve, reject) => {
+            navigator.geolocation.getCurrentPosition(resolve, reject, {
+              enableHighAccuracy: true,
+              timeout: 3000,
+              maximumAge: 60000
+            });
+          });
+          if (pos?.coords) {
+            userOrigin = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          }
+        } catch (_) {}
+      }
+
+      // 3. Aplica el optimizador de secuencia Travesía
+      const sorted = optimizeStopsSequence(geocodedOrders, userOrigin, targetMode);
+      setExtractedOrders(sorted);
+      setScanRouteMode(targetMode);
+    } catch (err) {
+      console.error('Error organizando ruta en escáner:', err);
+    } finally {
+      setOrganizingRoute(false);
+    }
   };
 
   const handleSaveOrders = async () => {
@@ -399,11 +475,12 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
     setMessage(null);
 
     try {
-      const ordersToSave = extractedOrders.map((o) => {
+      const ordersToSave = extractedOrders.map((o, idx) => {
         const isRd = String(o.bore_type || '').includes('RD');
         const rdFt = isRd ? (parseFloat(o.road_bore_ft) || 0) : 0;
         return {
           ...o,
+          route_order: idx + 1,
           work_date: normalizeDateStr(o.work_date || sheetDate) || sheetDate,
           tech_id: String(o.tech_id || techId || defaultTech || 'Javier (P0G1)').trim(),
           job_id: String(o.job_id || '').trim(),
@@ -425,6 +502,11 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
 
       if (res.ok && savedCount > 0) {
         const targetDate = normalizeDateStr(ordersToSave[0]?.work_date || sheetDate) || sheetDate;
+
+        // Persistir la selección de travesía en localStorage para este día
+        try {
+          localStorage.setItem(`travesia_mode_${targetDate}`, scanRouteMode || 'none');
+        } catch (_) {}
 
         // Auto-guardar la foto de la hoja de despacho vinculada a este día (optimizada al estándar de la IA 2048px / 85%)
         if (scannedFile) {
@@ -738,6 +820,66 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
             {renderResultsBox()}
           </div>
         </div>
+
+        {/* 4.5. Barra de Organización de Ruta Inicial (Curiosa, elegante e idéntica a Travesía) */}
+        {extractedOrders.length > 1 && (
+          <div className="px-4 py-2 bg-[#0c131c] border-t border-white/10 shrink-0 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold flex items-center gap-1.5">
+                <Route className="h-3 w-3 text-cyan-400" />
+                <span>Organizar Ruta Inicial</span>
+              </span>
+              {organizingRoute ? (
+                <span className="text-[10px] text-cyan-400 font-mono font-bold flex items-center gap-1 animate-pulse">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>Calculando distancias...</span>
+                </span>
+              ) : scanRouteMode !== 'none' ? (
+                <span className="text-[10px] text-emerald-400 font-bold font-mono">
+                  {scanRouteMode === 'nearest' ? '✓ Más cercano activo' : '✓ Más lejano activo'}
+                </span>
+              ) : (
+                <span className="text-[9.5px] text-slate-500 font-mono">
+                  Orden por defecto
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {/* Botón 1: Más cercano (Azul fuerte) */}
+              <button
+                type="button"
+                disabled={organizingRoute || saving}
+                onClick={() => handleSortExtracted('nearest')}
+                className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer shadow-sm select-none disabled:opacity-50 ${
+                  scanRouteMode === 'nearest'
+                    ? 'bg-blue-600 text-white font-black shadow-md shadow-blue-600/30 ring-1 ring-blue-400'
+                    : 'bg-[#16202c] hover:bg-[#1e2a3a] text-slate-300 hover:text-white border border-white/10'
+                }`}
+                title="Organizar por la ruta más corta partiendo de tu posición"
+              >
+                <Route className="h-4 w-4 shrink-0" />
+                <span>Más cercano</span>
+              </button>
+
+              {/* Botón 2: Más lejano (Azul cielo) */}
+              <button
+                type="button"
+                disabled={organizingRoute || saving}
+                onClick={() => handleSortExtracted('furthest')}
+                className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer shadow-sm select-none disabled:opacity-50 ${
+                  scanRouteMode === 'furthest'
+                    ? 'bg-sky-400 text-slate-950 font-black shadow-md shadow-sky-400/30 ring-1 ring-sky-300'
+                    : 'bg-[#16202c] hover:bg-[#1e2a3a] text-slate-300 hover:text-white border border-white/10'
+                }`}
+                title="Organizar del trabajo más lejano al más cercano"
+              >
+                <ArrowUpDown className="h-4 w-4 shrink-0" />
+                <span>Más lejano</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 5. Footer Cockpit */}
         <div className="px-4 py-3 border-t border-white/10 bg-slate-900/80 flex items-center justify-between gap-3 shrink-0">

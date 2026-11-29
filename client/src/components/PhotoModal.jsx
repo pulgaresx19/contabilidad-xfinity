@@ -50,7 +50,7 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
   useEffect(() => {
     if (isOpen) {
       setLocalStatusOverride(null);
-      setLocalPhotosOverride(null);
+      setLocalPhotosOverride(order?.photos || []);
       const currentWorkPhotos = (order?.photos || []).filter(p => p.category !== 'Constancia No Realizado');
       const initialPending = getNextPendingStep(currentWorkPhotos);
       setCategory(initialPending);
@@ -61,6 +61,13 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
       setConfirmingReactivate(false);
     }
   }, [isOpen, order?.id, initialShowCancel]);
+
+  // Sincronizar fotos locales cuando cambie order.photos externamente desde App.jsx
+  useEffect(() => {
+    if (isOpen && Array.isArray(order?.photos)) {
+      setLocalPhotosOverride(order.photos);
+    }
+  }, [order?.photos, isOpen]);
 
   const handleCloseModal = () => {
     setShowCancelPrompt(false);
@@ -193,6 +200,13 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
       });
       const data = await res.json();
       if (res.ok) {
+        if (data.photos && data.photos.length > 0) {
+          setLocalPhotosOverride(prev => {
+            const base = prev !== null ? prev : (order.photos || []);
+            const newIds = new Set(data.photos.map(p => p.id));
+            return [...base.filter(p => !newIds.has(p.id)), ...data.photos];
+          });
+        }
         if (onPhotoUpdated) onPhotoUpdated();
       } else {
         setError(data.error || 'Error al subir foto de obstáculo');
@@ -234,15 +248,37 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
     }
   };
 
-  const handleDeletePhoto = async (photoId) => {
+  const handleDeletePhoto = async (photoId, e) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    if (!photoId) return;
     if (!confirm('¿Eliminar esta foto de evidencia?')) return;
+
+    // 1. Eliminación optimista inmediata en la UI local para que desaparezca al instante
+    setLocalPhotosOverride(prev => {
+      const base = prev !== null ? prev : (order.photos || []);
+      return base.filter(p => p.id !== photoId && String(p.id) !== String(photoId));
+    });
+
+    // 2. Si la foto eliminada es la que está en preview pantalla completa, cerrarla
+    setPreviewPhoto(prev => {
+      if (!prev) return null;
+      const targetPhoto = (localPhotosOverride || order.photos || []).find(p => p.id === photoId);
+      const targetSrc = targetPhoto ? (targetPhoto.photo_data || `/uploads/${targetPhoto.filename}`) : null;
+      return prev === targetSrc ? null : prev;
+    });
+
     try {
       const res = await fetch(`/api/photos/${photoId}`, { method: 'DELETE' });
       if (res.ok) {
-        if (onPhotoUpdated) onPhotoUpdated();
+        if (onPhotoUpdated) await onPhotoUpdated();
+      } else {
+        const d = await res.json().catch(() => ({}));
+        alert('Error eliminando foto: ' + (d.error || res.statusText));
+        if (onPhotoUpdated) await onPhotoUpdated();
       }
     } catch (err) {
       alert('Error eliminando foto: ' + err.message);
+      if (onPhotoUpdated) await onPhotoUpdated();
     }
   };
 
@@ -531,7 +567,7 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
                   <div className="flex items-center gap-1.5">
                     <Camera className="h-4 w-4 text-rose-400" />
                     <span className="text-xs font-bold text-rose-300">
-                      Foto del Obstáculo (Sello GPS & Hora)
+                      Fotos del Obstáculo
                     </span>
                   </div>
                   {cancelPhotos.length > 0 && (
@@ -575,7 +611,7 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
                               </span>
                               <button
                                 type="button"
-                                onClick={() => handleDeletePhoto(photo.id)}
+                                onClick={(e) => handleDeletePhoto(photo.id, e)}
                                 title="Eliminar foto"
                                 className="p-0.5 bg-black/70 hover:bg-rose-600 text-slate-300 hover:text-white rounded transition cursor-pointer"
                               >
@@ -739,7 +775,7 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
                               </span>
                               <button
                                 type="button"
-                                onClick={() => handleDeletePhoto(photo.id)}
+                                onClick={(e) => handleDeletePhoto(photo.id, e)}
                                 title="Eliminar foto"
                                 className="p-1 bg-black/70 hover:bg-rose-600 text-slate-300 hover:text-white rounded transition shadow active:scale-90 cursor-pointer"
                               >
@@ -840,7 +876,7 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
                             </span>
                             <button
                               type="button"
-                              onClick={() => handleDeletePhoto(photo.id)}
+                              onClick={(e) => handleDeletePhoto(photo.id, e)}
                               title="Eliminar foto"
                               className="p-1 bg-black/70 hover:bg-rose-600 text-slate-300 hover:text-white rounded transition shadow active:scale-90 cursor-pointer"
                             >

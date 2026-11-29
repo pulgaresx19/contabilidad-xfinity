@@ -1251,13 +1251,13 @@ app.post('/api/batch-import', (req, res) => {
         call_first, drop_footage, cable_type, bore_type, road_bore_ft, is_temp,
         obstacles, premise_access, neighbor_notice, raw_notes, rate_calculated,
         manual_adjustment, adjustment_reason,
-        status, payment_status
+        status, payment_status, route_order, latitude, longitude
       ) VALUES (
         @work_date, @tech_id, @job_id, @address, @is_priority, @city, @zip_code, @phone,
         @call_first, @drop_footage, @cable_type, @bore_type, @road_bore_ft, @is_temp,
         @obstacles, @premise_access, @neighbor_notice, @raw_notes, @rate_calculated,
         @manual_adjustment, @adjustment_reason,
-        @status, @payment_status
+        @status, @payment_status, @route_order, @latitude, @longitude
       )
       ON CONFLICT(job_id) DO UPDATE SET
         work_date = excluded.work_date,
@@ -1279,6 +1279,9 @@ app.post('/api/batch-import', (req, res) => {
         raw_notes = excluded.raw_notes,
         status = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') THEN work_orders.status ELSE excluded.status END,
         payment_status = CASE WHEN work_orders.payment_status = 'Cobrado' THEN work_orders.payment_status ELSE excluded.payment_status END,
+        route_order = COALESCE(excluded.route_order, work_orders.route_order),
+        latitude = COALESCE(excluded.latitude, work_orders.latitude),
+        longitude = COALESCE(excluded.longitude, work_orders.longitude),
         updated_at = CURRENT_TIMESTAMP
     `);
 
@@ -1310,7 +1313,10 @@ app.post('/api/batch-import', (req, res) => {
           manual_adjustment: parseFloat(rawItem.manual_adjustment) || 0,
           adjustment_reason: rawItem.adjustment_reason || '',
           status: rawItem.status || 'Pendiente',
-          payment_status: rawItem.payment_status || 'Pendiente'
+          payment_status: rawItem.payment_status || 'Pendiente',
+          route_order: parseInt(rawItem.route_order, 10) || (i + 1),
+          latitude: rawItem.latitude ? parseFloat(rawItem.latitude) : null,
+          longitude: rawItem.longitude ? parseFloat(rawItem.longitude) : null
         };
         stmt.run(item);
         count++;

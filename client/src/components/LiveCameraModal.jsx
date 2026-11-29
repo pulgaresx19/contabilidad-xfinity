@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   X, Camera, Zap, ZapOff, RefreshCw, Check,
-  AlertCircle, MapPin, Clock, Upload, Grid
+  AlertCircle, MapPin, Clock, Upload, Grid, Loader2
 } from 'lucide-react';
 import {
   buildWatermarkLines,
@@ -359,28 +359,61 @@ export default function LiveCameraModal({
       const video = videoRef.current;
       const track = streamRef.current ? streamRef.current.getVideoTracks()[0] : null;
 
+      // 1. SNAPSHOT INSTANTÁNEO EN MEMORIA (Inmediato en ~20ms)
+      // Capturamos el fotograma actual visible directamente a un canvas en memoria
+      // antes de cualquier operación asíncrona o subida de red.
+      let instantSnapshot = null;
+      if (video && video.videoWidth > 0 && video.videoHeight > 0 && !video.paused && !video.ended) {
+        try {
+          const snapCanvas = document.createElement('canvas');
+          snapCanvas.width = video.videoWidth;
+          snapCanvas.height = video.videoHeight;
+          const sCtx = snapCanvas.getContext('2d');
+          sCtx.drawImage(video, 0, 0);
+          instantSnapshot = snapCanvas;
+        } catch (snapErr) {
+          console.warn('No se pudo congelar snapshot en memoria:', snapErr);
+        }
+      }
+
       let sourceImage = null;
 
-      // 1. Intentar usar ImageCapture para resolución máxima nativa del sensor (12MP, etc.)
-      if (window.ImageCapture && track) {
+      // 2. Intentar usar ImageCapture para resolución máxima nativa del sensor si está disponible y activo
+      if (window.ImageCapture && track && track.readyState === 'live') {
         try {
           const imageCapture = new window.ImageCapture(track);
           const rawBlob = await imageCapture.takePhoto();
-          sourceImage = await new Promise((resolve, reject) => {
-            const img = new Image();
-            img.onload = () => resolve(img);
-            img.onerror = reject;
-            img.src = URL.createObjectURL(rawBlob);
-          });
+          if (rawBlob && rawBlob.size > 1000) {
+            sourceImage = await new Promise((resolve, reject) => {
+              const img = new Image();
+              img.onload = () => resolve(img);
+              img.onerror = reject;
+              img.src = URL.createObjectURL(rawBlob);
+            });
+          }
         } catch (e) {
-          // Fallback al video frame
+          // Si ImageCapture falla o el sensor interrumpe, usamos el snapshot instantáneo
           sourceImage = null;
         }
       }
 
-      // 2. Si no se obtuvo con ImageCapture, capturar fotograma del video
-      const rawW = sourceImage ? (sourceImage.naturalWidth || sourceImage.width) : (video?.videoWidth || 1280);
-      const rawH = sourceImage ? (sourceImage.naturalHeight || sourceImage.height) : (video?.videoHeight || 720);
+      // Si no obtuvimos sourceImage de ImageCapture, usamos el instantSnapshot congelado
+      const primarySource = sourceImage || instantSnapshot || video;
+      if (!primarySource) {
+        throw new Error('No hay fotograma de video disponible para capturar');
+      }
+
+      const rawW = sourceImage
+        ? (sourceImage.naturalWidth || sourceImage.width)
+        : instantSnapshot
+        ? instantSnapshot.width
+        : (video?.videoWidth || 1280);
+
+      const rawH = sourceImage
+        ? (sourceImage.naturalHeight || sourceImage.height)
+        : instantSnapshot
+        ? instantSnapshot.height
+        : (video?.videoHeight || 720);
 
       // Limitar a máximo 1280px para evitar fotos pesadas HD (estándar ligero ~180-280 KB)
       const maxDim = 1280;
@@ -404,16 +437,35 @@ export default function LiveCameraModal({
       if (sourceImage) {
         ctx.drawImage(sourceImage, 0, 0, width, height);
         URL.revokeObjectURL(sourceImage.src);
+      } else if (instantSnapshot) {
+        ctx.drawImage(instantSnapshot, 0, 0, width, height);
       } else if (video) {
         ctx.drawImage(video, 0, 0, width, height);
       } else {
-        throw new Error('No hay video disponible para capturar');
+        throw new Error('No hay fotograma disponible para capturar');
       }
 
-      // 3. Estampar la marca de agua con las líneas exactas que el usuario ve en pantalla
+      // 3. Escudo de seguridad anti-fotos negras: verificar si la imagen capturada quedó vacía
+      try {
+        const checkW = Math.min(width, 60);
+        const checkH = Math.min(height, 60);
+        const startX = Math.floor((width - checkW) / 2);
+        const startY = Math.floor((height - checkH) / 2);
+        const sample = ctx.getImageData(startX, startY, checkW, checkH).data;
+        let brightness = 0;
+        for (let i = 0; i < sample.length; i += 4) {
+          brightness += sample[i] + sample[i + 1] + sample[i + 2];
+        }
+        if (brightness === 0 && sample.length > 0 && instantSnapshot && instantSnapshot !== sourceImage) {
+          console.warn('Fotograma negro detectado; restaurando desde instantSnapshot congelado...');
+          ctx.drawImage(instantSnapshot, 0, 0, width, height);
+        }
+      } catch (_) {}
+
+      // 4. Estampar la marca de agua con las líneas exactas que el usuario ve en pantalla
       drawWatermarkOnCanvas(ctx, width, height, hudLines);
 
-      // 4. Convertir a Blob JPEG optimizado (~180-280 KB)
+      // 5. Convertir a Blob JPEG optimizado (~180-280 KB)
       const stampedBlob = await new Promise((resolve) => {
         canvas.toBlob(resolve, 'image/jpeg', 0.75);
       });
@@ -428,7 +480,7 @@ export default function LiveCameraModal({
         lastModified: Date.now()
       });
 
-      // 5. Entregar al padre para subir a la orden
+      // 6. Entregar al padre para subir a la orden
       if (onPhotoSaved) {
         await onPhotoSaved(stampedFile, category);
       }
@@ -437,7 +489,7 @@ export default function LiveCameraModal({
       setToastMessage(`✓ Foto de "${category}" guardada`);
       setTimeout(() => setToastMessage(null), 2500);
 
-      // 6. Auto-avanzar al siguiente paso si está habilitado (no auto-avanzar si es Constancia No Realizado)
+      // 7. Auto-avanzar al siguiente paso si está habilitado (no auto-avanzar si es Constancia No Realizado)
       setLocalTakenCategories((prev) => new Set([...prev, category]));
       if (autoAdvance && category !== 'Constancia No Realizado') {
         const currentIdx = PHOTO_STEPS.findIndex((s) => s.id === category);
@@ -555,8 +607,9 @@ export default function LiveCameraModal({
         <button
           type="button"
           onClick={onClose}
-          className="w-10 h-10 rounded-full bg-slate-900 border border-white/20 text-white hover:bg-slate-800 flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0"
-          title="Cerrar cámara"
+          disabled={capturing}
+          className="w-10 h-10 rounded-full bg-slate-900 border border-white/20 text-white hover:bg-slate-800 flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+          title={capturing ? 'Guardando foto...' : 'Cerrar cámara'}
         >
           <X className="h-5 w-5" />
         </button>
@@ -811,16 +864,30 @@ export default function LiveCameraModal({
           </button>
         </div>
 
-        {/* Esquina Derecha: Botón Listo */}
+        {/* Esquina Derecha: Botón Listo (con protección anti-cierre mientras se guarda) */}
         <div className="flex-1 flex items-center justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs transition shadow-lg active:scale-95 cursor-pointer flex items-center gap-1.5"
-            title="Terminar y volver a la orden"
+            disabled={capturing}
+            className={`px-4 py-2 rounded-xl font-black text-xs transition shadow-lg flex items-center gap-1.5 ${
+              capturing
+                ? 'bg-slate-800 border border-slate-700 text-cyan-300 opacity-90 cursor-not-allowed shadow-none'
+                : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 active:scale-95 cursor-pointer'
+            }`}
+            title={capturing ? 'Guardando foto de evidencia en el servidor...' : 'Terminar y volver a la orden'}
           >
-            <Check className="h-4 w-4 stroke-[3]" />
-            <span>Listo</span>
+            {capturing ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                <span>Guardando...</span>
+              </>
+            ) : (
+              <>
+                <Check className="h-4 w-4 stroke-[3]" />
+                <span>Listo</span>
+              </>
+            )}
           </button>
         </div>
       </div>
