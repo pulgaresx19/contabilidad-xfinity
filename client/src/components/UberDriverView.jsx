@@ -3209,9 +3209,26 @@ export default function UberDriverView({
                   </div>
 
                   <div className="space-y-2">
-                    {activeOrders
-                      .filter(o => statusFilter === 'ALL' || o.status === statusFilter)
-                      .map((ord, idx) => {
+                    {activeOrders.filter(o => statusFilter === 'ALL' || o.status === statusFilter).length === 0 ? (
+                      <div className="bg-[#131b26] border border-white/10 rounded-2xl p-6 text-center space-y-2 select-none shadow-md my-4">
+                        <p className="text-xs font-bold text-slate-300">
+                          No se encontraron trabajos con el filtro "{statusFilter}"
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Prueba seleccionando otro estado para ver las órdenes del día.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setStatusFilter('ALL')}
+                          className="mt-1 px-3 py-1 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 border border-cyan-500/30 rounded-xl text-[11px] font-bold transition cursor-pointer"
+                        >
+                          Ver todos los trabajos ({activeOrders.length})
+                        </button>
+                      </div>
+                    ) : (
+                      activeOrders
+                        .filter(o => statusFilter === 'ALL' || o.status === statusFilter)
+                        .map((ord, idx) => {
                         const isTarget = String(selectedOrder?.id) === String(ord.id);
                         const isCompleted = ord.status === 'Completado';
                         const isCancelled = ord.status === 'No Realizado';
@@ -3344,7 +3361,8 @@ export default function UberDriverView({
                             </div>
                           </div>
                         );
-                      })}
+                      })
+                    )}
                   </div>
                 </div>
 
@@ -3752,6 +3770,28 @@ export default function UberDriverView({
                     </div>
                   );
                 })}
+
+              {tempOrdersList.length > 0 && tempOrdersList.filter(o => {
+                if (overlayStatusFilter === 'ALL') return true;
+                if (overlayStatusFilter === 'Pendiente') return o.status !== 'Completado' && o.status !== 'No Realizado';
+                return o.status === overlayStatusFilter;
+              }).length === 0 && (
+                <div className="bg-[#131b26] border border-white/10 rounded-2xl p-6 text-center space-y-2 select-none shadow-md my-4">
+                  <p className="text-xs font-bold text-slate-300">
+                    No se encontraron trabajos con el filtro "{overlayStatusFilter}"
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Prueba seleccionando otro estado para ver las órdenes del día.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setOverlayStatusFilter('ALL')}
+                    className="mt-1 px-3 py-1 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 border border-cyan-500/30 rounded-xl text-[11px] font-bold transition cursor-pointer"
+                  >
+                    Ver todos los trabajos ({tempOrdersList.length})
+                  </button>
+                </div>
+              )}
 
               {tempOrdersList.length === 0 && (
                 <EmptyStateCard

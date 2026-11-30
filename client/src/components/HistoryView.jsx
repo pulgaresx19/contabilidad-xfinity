@@ -800,25 +800,25 @@ ${jobLines}
               description="Los cierres semanales se crean automáticamente conforme agregues y completes órdenes de trabajo."
             />
           ) : filteredWeeks.length === 0 ? (
-            <div className="bg-[#131b26] border border-white/10 rounded-2xl p-6 text-center space-y-2 select-none shadow-md">
+            <div className="bg-[#131b26] border border-white/10 rounded-2xl p-6 text-center space-y-2 select-none shadow-md my-4">
               <p className="text-xs font-bold text-slate-300">
-                No se encontraron semanas que coincidan con la búsqueda o filtro
+                {weekStatusFilter !== 'ALL'
+                  ? `No se encontraron semanas con el filtro "${weekStatusFilter}"`
+                  : `No se encontraron semanas para la búsqueda "${weekSearch}"`}
               </p>
               <p className="text-[11px] text-slate-500">
-                Prueba buscando por otra fecha, número de semana o limpia los filtros.
+                Prueba seleccionando otro estado para ver las semanas del período.
               </p>
-              {(weekSearch || weekStatusFilter !== 'ALL') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWeekSearch('');
-                    setWeekStatusFilter('ALL');
-                  }}
-                  className="mt-1 px-3 py-1 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 border border-cyan-500/30 rounded-xl text-[11px] font-bold transition cursor-pointer"
-                >
-                  Limpiar filtros
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setWeekSearch('');
+                  setWeekStatusFilter('ALL');
+                }}
+                className="mt-1 px-3 py-1 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 border border-cyan-500/30 rounded-xl text-[11px] font-bold transition cursor-pointer"
+              >
+                Ver todas las semanas ({yearWeeks.length})
+              </button>
             </div>
           ) : (
             filteredWeeks.map((w) => {
@@ -1113,23 +1113,23 @@ ${jobLines}
           ) : filteredAllOrders.length === 0 ? (
             <div className="bg-[#131b26] border border-white/10 rounded-2xl p-6 text-center space-y-2 select-none shadow-md my-4">
               <p className="text-xs font-bold text-slate-300">
-                No se encontraron trabajos que coincidan con la búsqueda o filtro
+                {orderStatusFilter !== 'ALL'
+                  ? `No se encontraron trabajos con el filtro "${orderStatusFilter}"`
+                  : `No se encontraron trabajos para la búsqueda "${orderSearch}"`}
               </p>
               <p className="text-[11px] text-slate-500">
-                Prueba buscando por otra dirección, ID de trabajo o limpia los filtros.
+                Prueba seleccionando otro estado para ver las órdenes del historial.
               </p>
-              {(orderSearch || orderStatusFilter !== 'ALL') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOrderSearch('');
-                    setOrderStatusFilter('ALL');
-                  }}
-                  className="mt-1 px-3 py-1 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 border border-cyan-500/30 rounded-xl text-[11px] font-bold transition cursor-pointer"
-                >
-                  Limpiar filtros
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setOrderSearch('');
+                  setOrderStatusFilter('ALL');
+                }}
+                className="mt-1 px-3 py-1 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 border border-cyan-500/30 rounded-xl text-[11px] font-bold transition cursor-pointer"
+              >
+                Ver todos los trabajos ({yearOrders.length})
+              </button>
             </div>
           ) : (
             <div className="space-y-2.5">

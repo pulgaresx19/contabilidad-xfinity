@@ -214,8 +214,20 @@ export default function DayFinancialModal({
         {/* 4. Lista de Trabajos y Tarifas */}
         <div className="p-2.5 sm:p-3 space-y-2 overflow-y-auto flex-1 min-h-0 bg-[#0e1622] sleek-scroll">
           {displayedOrders.length === 0 ? (
-            <div className="py-12 text-center text-slate-400 text-xs">
-              No hay trabajos en este filtro para la jornada.
+            <div className="bg-[#131b26] border border-white/10 rounded-2xl p-6 text-center space-y-2 select-none shadow-md my-4">
+              <p className="text-xs font-bold text-slate-300">
+                No se encontraron trabajos con el filtro "{filter === 'completed' ? 'Completado' : filter === 'cancelled' ? 'No Realizado' : filter === 'pending' ? 'Pendiente' : filter}"
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Prueba seleccionando otro estado para ver las órdenes del día.
+              </p>
+              <button
+                type="button"
+                onClick={() => setFilter('all')}
+                className="mt-1 px-3 py-1 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 border border-cyan-500/30 rounded-xl text-[11px] font-bold transition cursor-pointer"
+              >
+                Ver todos los trabajos ({orders.length})
+              </button>
             </div>
           ) : (
             displayedOrders.map((ord, idx) => {

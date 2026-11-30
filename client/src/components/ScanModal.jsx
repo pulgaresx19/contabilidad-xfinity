@@ -12,7 +12,7 @@ import ZoomableImageViewer from './ZoomableImageViewer';
 import BadgeDetailModal from './BadgeDetailModal';
 import AiDeductionGuideModal from './AiDeductionGuideModal';
 import { calcOrderRate as computeOrderRate, normalizeRateCard, DEFAULT_RATE_CARD } from '../utils/rateUtils';
-import { geocodeAddressWithMapbox } from '../utils/mapboxGeocode';
+import { geocodeAddressWithMapbox, detectOrderState } from '../utils/mapboxGeocode';
 import { DEFAULT_LNG_LAT, optimizeStopsSequence } from '../utils/routeOptimizer';
 
 export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech }) {
@@ -45,8 +45,8 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
   const [message, setMessage] = useState(null);
   const [expandedRateMap, setExpandedRateMap] = useState({});
 
-  const toggleExpandRate = (idx) => {
-    setExpandedRateMap((prev) => ({ ...prev, [idx]: !prev[idx] }));
+  const toggleExpandRate = (idOrIdx) => {
+    setExpandedRateMap((prev) => ({ ...prev, [idOrIdx]: !prev[idOrIdx] }));
   };
 
   // File input refs
@@ -306,6 +306,7 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
 
         return {
           ...o,
+          _tempId: `ord_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 7)}`,
           work_date: normalizeDateStr(o.work_date || detectedDate) || detectedDate,
           tech_id: String(o.tech_id || techId || 'Javier (P0G1)').trim(),
           job_id: String(o.job_id || '').trim(),
@@ -340,6 +341,41 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
       setExtractedOrders(mappedOrders);
       originalScanOrdersRef.current = [...mappedOrders];
       setScanRouteMode('none');
+
+      // Pre-geocodificación en segundo plano sin bloquear la UI para respuesta instantánea (0 ms) en "Más cercano" / "Más lejano"
+      Promise.all(
+        mappedOrders.map(async (ord) => {
+          if (ord.latitude && ord.longitude) return ord;
+          try {
+            const geo = await geocodeAddressWithMapbox(ord.address, ord.city, ord.zip_code);
+            const lat = geo?.latitude ?? geo?.lat;
+            const lng = geo?.longitude ?? geo?.lng;
+            if (lat && lng) {
+              return { ...ord, latitude: lat, longitude: lng };
+            }
+          } catch (_) {}
+          return ord;
+        })
+      ).then((withCoords) => {
+        setExtractedOrders((current) => {
+          return current.map((currOrd) => {
+            const match = withCoords.find(c => (c._tempId && c._tempId === currOrd._tempId) || (c.job_id && c.job_id === currOrd.job_id));
+            if (match?.latitude && match?.longitude && (!currOrd.latitude || !currOrd.longitude)) {
+              return { ...currOrd, latitude: match.latitude, longitude: match.longitude };
+            }
+            return currOrd;
+          });
+        });
+        if (originalScanOrdersRef.current) {
+          originalScanOrdersRef.current = originalScanOrdersRef.current.map((origOrd) => {
+            const match = withCoords.find(c => (c._tempId && c._tempId === origOrd._tempId) || (c.job_id && c.job_id === origOrd.job_id));
+            if (match?.latitude && match?.longitude && (!origOrd.latitude || !origOrd.longitude)) {
+              return { ...origOrd, latitude: match.latitude, longitude: match.longitude };
+            }
+            return origOrd;
+          });
+        }
+      }).catch(() => {});
       if (aiNeedsConfirmation && aiNote) {
         setMessage({
           type: 'warning',
@@ -368,16 +404,35 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
         );
       }
       next[index] = updated;
+
+      if (originalScanOrdersRef.current) {
+        originalScanOrdersRef.current = originalScanOrdersRef.current.map((orig) => {
+          if ((updated._tempId && orig._tempId === updated._tempId) || (updated.job_id && orig.job_id === updated.job_id)) {
+            return { ...orig, ...updated };
+          }
+          return orig;
+        });
+      }
+
       return next;
     });
   };
 
   const removeOrder = (index) => {
-    setExtractedOrders((prev) => prev.filter((_, i) => i !== index));
+    setExtractedOrders((prev) => {
+      const target = prev[index];
+      if (originalScanOrdersRef.current && target) {
+        originalScanOrdersRef.current = originalScanOrdersRef.current.filter(
+          (o) => !((target._tempId && o._tempId === target._tempId) || (target.job_id && o.job_id === target.job_id))
+        );
+      }
+      return prev.filter((_, i) => i !== index);
+    });
   };
 
   const addBlankOrder = () => {
     const newBlank = {
+      _tempId: `ord_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       work_date: sheetDate,
       tech_id: techId,
       job_id: '',
@@ -427,28 +482,41 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
 
     setOrganizingRoute(true);
     try {
-      // 1. Geocodifica direcciones que falten en paralelo con Mapbox
+      // 1. Geocodifica direcciones que falten en paralelo con Mapbox (soporta latitude/lat y longitude/lng)
       const geocodedOrders = await Promise.all(
         extractedOrders.map(async (ord) => {
           if (ord.latitude && ord.longitude) return ord;
           try {
             const geo = await geocodeAddressWithMapbox(ord.address, ord.city, ord.zip_code);
-            if (geo && geo.lat && geo.lng) {
-              return { ...ord, latitude: geo.lat, longitude: geo.lng };
+            const lat = geo?.latitude ?? geo?.lat;
+            const lng = geo?.longitude ?? geo?.lng;
+            if (lat && lng) {
+              return { ...ord, latitude: lat, longitude: lng };
             }
           } catch (_) {}
           return ord;
         })
       );
 
-      // 2. Obtiene coordenadas GPS del usuario (fallback a Chicago / Skokie DEFAULT_LNG_LAT)
-      let userOrigin = { lat: DEFAULT_LNG_LAT[1], lng: DEFAULT_LNG_LAT[0] };
+      // Sincronizar coordenadas en originalScanOrdersRef para que no se pierdan al alternar
+      if (originalScanOrdersRef.current) {
+        originalScanOrdersRef.current = originalScanOrdersRef.current.map((orig) => {
+          const match = geocodedOrders.find(g => (g._tempId && g._tempId === orig._tempId) || (g.job_id && g.job_id === orig.job_id));
+          if (match?.latitude && match?.longitude && (!orig.latitude || !orig.longitude)) {
+            return { ...orig, latitude: match.latitude, longitude: match.longitude };
+          }
+          return orig;
+        });
+      }
+
+      // 2. Obtiene coordenadas GPS del usuario (con fallback inteligente al área de las órdenes si el navegador no tiene GPS)
+      let userOrigin = null;
       if (typeof navigator !== 'undefined' && navigator.geolocation) {
         try {
           const pos = await new Promise((resolve, reject) => {
             navigator.geolocation.getCurrentPosition(resolve, reject, {
               enableHighAccuracy: true,
-              timeout: 3000,
+              timeout: 2500,
               maximumAge: 60000
             });
           });
@@ -456,6 +524,16 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
             userOrigin = { lat: pos.coords.latitude, lng: pos.coords.longitude };
           }
         } catch (_) {}
+      }
+
+      if (!userOrigin) {
+        const sampleAddr = geocodedOrders[0];
+        const detectedState = detectOrderState(sampleAddr?.address, sampleAddr?.city, sampleAddr?.zip_code);
+        if (detectedState === 'IN') {
+          userOrigin = { lat: 41.681995, lng: -85.97667 }; // Elkhart, IN
+        } else {
+          userOrigin = { lat: DEFAULT_LNG_LAT[1], lng: DEFAULT_LNG_LAT[0] }; // Skokie, IL
+        }
       }
 
       // 3. Aplica el optimizador de secuencia Travesía
@@ -481,6 +559,8 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
         return {
           ...o,
           route_order: idx + 1,
+          latitude: o.latitude ? parseFloat(o.latitude) : null,
+          longitude: o.longitude ? parseFloat(o.longitude) : null,
           work_date: normalizeDateStr(o.work_date || sheetDate) || sheetDate,
           tech_id: String(o.tech_id || techId || defaultTech || 'Javier (P0G1)').trim(),
           job_id: String(o.job_id || '').trim(),
@@ -594,9 +674,9 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
         className="hidden"
       />
 
-      {/* Modal Container: Tamaño Estándar idéntico a EditJobModal y PhotoModal */}
+      {/* Modal Container: Altura preestablecida consistente (h-[84dvh] sm:h-[86dvh]), sin saltos de tamaño */}
       <div
-        className="bg-[#101722] border border-white/10 rounded-3xl max-w-sm sm:max-w-md w-full max-h-[78dvh] sm:max-h-[82dvh] modal-sheet-compact flex flex-col overflow-hidden shadow-2xl text-white transition-all"
+        className="bg-[#101722] border border-white/10 rounded-3xl max-w-sm sm:max-w-md w-full h-[84dvh] sm:h-[86dvh] max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl text-white transition-all my-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 1. Header Cockpit */}
@@ -714,8 +794,8 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
           </div>
         )}
 
-        {/* 4. Cuerpo Scrollable Vertical */}
-        <div className="p-3.5 sm:p-4 overflow-y-auto space-y-3 flex-1 min-h-0 scrollbar-none bg-[#101722]">
+        {/* 4. Cuerpo Scrollable Vertical con Altura Completa y Cero Saltos */}
+        <div className="p-3.5 sm:p-4 overflow-y-auto space-y-3 flex-1 min-h-0 scrollbar-none bg-[#101722] flex flex-col">
           {/* Mensajes de Estado */}
           {message && (
             <div className={`p-2.5 rounded-xl border flex items-start gap-2 text-xs animate-in fade-in ${
@@ -742,7 +822,7 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
             </div>
           )}
 
-          <div className="space-y-3">
+          <div className="space-y-3 flex-1 flex flex-col min-h-0">
             {/* Tarjeta compacta de foto cargada */}
             {previewUrl && (
               <div className="bg-[#0e1622] border border-white/10 rounded-2xl p-2.5 space-y-2 shrink-0 shadow-sm">
@@ -949,22 +1029,22 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
   function renderResultsBox() {
     if (extractedOrders.length === 0) {
       return (
-        <div className="bg-[#0e1622] border border-dashed border-white/10 rounded-2xl p-6 flex flex-col items-center justify-center text-center space-y-2.5">
-          <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400">
-            <Camera className="w-5 h-5 stroke-[1.5]" />
+        <div className="bg-[#0e1622] border border-dashed border-white/10 rounded-2xl p-6 flex flex-col items-center justify-center text-center space-y-3 flex-1 min-h-[220px]">
+          <div className="w-12 h-12 rounded-2xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400 shadow-inner">
+            <Camera className="w-6 h-6 stroke-[1.5]" />
           </div>
           <div>
-            <h4 className="text-xs font-bold text-white">Recuadro de Órdenes Vacío</h4>
-            <p className="text-[11px] text-slate-400 max-w-xs mt-0.5 leading-snug">
-              Toma o sube una foto de tu hoja de despacho para detectar las órdenes automáticamente.
+            <h4 className="text-sm font-bold text-white">Recuadro de Órdenes Vacío</h4>
+            <p className="text-[11px] text-slate-400 max-w-xs mt-1 leading-relaxed">
+              Toma o sube una foto de tu hoja de despacho para detectar las órdenes automáticamente con IA.
             </p>
           </div>
           <button
             type="button"
             onClick={addBlankOrder}
-            className="px-3 py-1.5 bg-[#16202c] hover:bg-[#1e2b3b] border border-white/10 rounded-xl text-cyan-400 hover:text-white text-[11px] font-bold flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+            className="px-3.5 py-2 bg-[#16202c] hover:bg-[#1e2b3b] border border-white/10 rounded-xl text-cyan-400 hover:text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-95 cursor-pointer shadow-sm mt-1"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-4 h-4" />
             <span>Agregar Fila Manual</span>
           </button>
         </div>
@@ -1005,21 +1085,26 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
           </div>
         </div>
 
-        {/* Lista de Filas en el Recuadro */}
-        <div className="space-y-2 py-2 flex-1 min-h-0">
+        {/* Lista de Filas en el Recuadro - Scrollable internamente */}
+        <div className="space-y-2 py-2 flex-1 min-h-0 overflow-y-auto pr-1">
           {extractedOrders.map((o, idx) => {
             const orderRateInfo = computeOrderRate(o, rateCard);
-            const isExpanded = Boolean(expandedRateMap[idx]);
+            const rowKey = o._tempId || o.job_id || idx;
+            const isExpanded = Boolean(expandedRateMap[rowKey]);
 
             return (
             <div
-              key={idx}
+              key={rowKey}
               className="border rounded-xl p-2.5 space-y-1.5 transition shadow-xs bg-[#141d28] border-white/10 hover:border-cyan-500/40"
             >
               {/* Fila 1: Número, Job ID, Desglose y Tarifa */}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <span className="w-5 h-5 rounded-md text-[10px] font-mono font-bold flex items-center justify-center shrink-0 border bg-cyan-500/20 text-cyan-300 border-cyan-500/30">
+                  <span className={`w-5 h-5 rounded-md text-[10px] font-mono font-bold flex items-center justify-center shrink-0 border ${
+                    scanRouteMode !== 'none'
+                      ? 'bg-blue-600/30 text-blue-300 border-blue-500/50 shadow-xs'
+                      : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30'
+                  }`}>
                     {idx + 1}
                   </span>
                   <div className="flex items-center gap-1 bg-[#0b1017] px-2 py-0.5 rounded-lg border border-white/10">
@@ -1038,7 +1123,7 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
                   {/* Botón para expandir/ver desglose detallado de deducción */}
                   <button
                     type="button"
-                    onClick={() => toggleExpandRate(idx)}
+                    onClick={() => toggleExpandRate(rowKey)}
                     className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold flex items-center gap-1 transition cursor-pointer active:scale-95 ${
                       isExpanded
                         ? 'bg-cyan-500/25 text-cyan-300 border-cyan-500/50 shadow-xs'
