@@ -6,7 +6,7 @@ import {
   Check, CheckCheck, Share2, AlertCircle, FileText, ChevronDown, ChevronUp, Image as ImageIcon,
   ShieldCheck, CheckCircle, Edit3, Pencil, Camera, Sparkles, AlertTriangle, ExternalLink, X,
   ArrowDownWideNarrow, Paperclip, Download,
-  ZoomIn, ZoomOut, Maximize2, Minimize2
+  ZoomIn, ZoomOut, Maximize2, Minimize2, Briefcase, User, Hotel, HeartPulse
 } from 'lucide-react';
 import { 
   getCurrentMonthStr, formatMonthFriendly, 
@@ -22,6 +22,15 @@ import PdfDocumentViewer from './PdfDocumentViewer';
 import EmptyStateCard from './EmptyStateCard';
 import { stampReceiptPhoto } from '../utils/receiptStamper';
 
+const PERSONAL_CATEGORIES_SET = new Set([
+  'Pago de Renta', 'Renta', 'Comida', 'Comida / Súper', 'Alimentación', 'Auto Personal', 'Teléfono', 'Teléfono / Internet', 'Telefonía', 'Salud y Médicos', 'Salud & Médicos', 'Otros Personal'
+]);
+
+export function isPersonalExpense(exp) {
+  if (exp?.expense_type) return exp.expense_type === 'personal';
+  return PERSONAL_CATEGORIES_SET.has(exp?.category);
+}
+
 const CATEGORY_ICONS = {
   // Orden oficial solicitado:
   'Pago de Renta': { icon: Home, color: 'text-rose-400 bg-rose-500/10 border-rose-500/20' },
@@ -31,15 +40,26 @@ const CATEGORY_ICONS = {
   Vehículo: { icon: Car, color: 'text-blue-400 bg-blue-500/10 border-blue-500/20' },
   Seguros: { icon: Shield, color: 'text-purple-400 bg-purple-500/10 border-purple-500/20' },
   Combustible: { icon: Fuel, color: 'text-amber-400 bg-amber-500/10 border-amber-500/20' },
+  'Combustible Van': { icon: Fuel, color: 'text-amber-400 bg-amber-500/10 border-amber-500/20' },
   Comida: { icon: Utensils, color: 'text-orange-400 bg-orange-500/10 border-orange-500/20' },
+  'Comida / Súper': { icon: Utensils, color: 'text-orange-400 bg-orange-500/10 border-orange-500/20' },
   Alimentación: { icon: Utensils, color: 'text-orange-400 bg-orange-500/10 border-orange-500/20' },
   'Seguros y Licencia': { icon: Shield, color: 'text-purple-400 bg-purple-500/10 border-purple-500/20' },
   'Seguros y Licencias': { icon: Shield, color: 'text-purple-400 bg-purple-500/10 border-purple-500/20' },
+  'Seguros & Licencias': { icon: Shield, color: 'text-purple-400 bg-purple-500/10 border-purple-500/20' },
   Seguro: { icon: Shield, color: 'text-purple-400 bg-purple-500/10 border-purple-500/20' },
-  Teléfono: { icon: Smartphone, color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' },
-  Telefonía: { icon: Smartphone, color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' },
+  Teléfono: { icon: Smartphone, color: 'text-teal-400 bg-teal-500/10 border-teal-500/20' },
+  'Teléfono / Internet': { icon: Smartphone, color: 'text-teal-400 bg-teal-500/10 border-teal-500/20' },
+  Telefonía: { icon: Smartphone, color: 'text-teal-400 bg-teal-500/10 border-teal-500/20' },
   Herramientas: { icon: Wrench, color: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20' },
-  'Otros Gastos': { icon: Package, color: 'text-slate-400 bg-slate-500/10 border-slate-500/20' },
+  Alojamiento: { icon: Hotel, color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' },
+  'Hoteles / Estancias': { icon: Hotel, color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' },
+  'Auto Personal': { icon: Car, color: 'text-indigo-400 bg-indigo-500/10 border-indigo-500/20' },
+  'Salud y Médicos': { icon: HeartPulse, color: 'text-pink-400 bg-pink-500/10 border-pink-500/20' },
+  'Salud & Médicos': { icon: HeartPulse, color: 'text-pink-400 bg-pink-500/10 border-pink-500/20' },
+  'Otros Gastos': { icon: Briefcase, color: 'text-slate-300 bg-slate-500/10 border-slate-500/20' },
+  'Otros Trabajo': { icon: Briefcase, color: 'text-slate-300 bg-slate-500/10 border-slate-500/20' },
+  'Otros Personal': { icon: User, color: 'text-slate-400 bg-slate-500/10 border-slate-500/20' },
   Otros: { icon: Package, color: 'text-slate-400 bg-slate-500/10 border-slate-500/20' },
 };
 
@@ -74,6 +94,7 @@ export default function MonthlyView({
   const [selectedPhoto, setSelectedPhoto] = useState(null);
   const [copiedJobId, setCopiedJobId] = useState(null);
   const [sortByAmountDesc, setSortByAmountDesc] = useState(false);
+  const [expenseScopeFilter, setExpenseScopeFilter] = useState('all'); // 'all' | 'business' | 'personal'
 
   const getReceiptSrc = (p) => {
     if (!p) return '';
@@ -396,11 +417,27 @@ ${jobList || '  (Sin órdenes registradas)'}
      • Monto: $${(w.totalEarnings || 0).toFixed(2)} [${statusIcon}]`;
     }).join('\n\n');
 
-    let expenseLines = Object.entries(expensesByCategory).map(([cat, amt]) => {
-      return `  • ${cat}: -$${Number(amt).toFixed(2)}`;
-    }).join('\n');
+    const expList = data.expenses || [];
+    const bizList = expList.filter((e) => !isPersonalExpense(e));
+    const persList = expList.filter((e) => isPersonalExpense(e));
 
-    if (!expenseLines) expenseLines = '  • Sin gastos registrados este mes';
+    const totalBiz = bizList.reduce((acc, e) => acc + (Number(e.amount) || 0), 0);
+    const totalPers = persList.reduce((acc, e) => acc + (Number(e.amount) || 0), 0);
+
+    const bizCatMap = {};
+    for (const e of bizList) {
+      bizCatMap[e.category] = (bizCatMap[e.category] || 0) + (Number(e.amount) || 0);
+    }
+    const persCatMap = {};
+    for (const e of persList) {
+      persCatMap[e.category] = (persCatMap[e.category] || 0) + (Number(e.amount) || 0);
+    }
+
+    let bizLines = Object.entries(bizCatMap).map(([cat, amt]) => `    • ${cat}: -$${amt.toFixed(2)}`).join('\n');
+    if (!bizLines) bizLines = '    • Sin gastos de negocio registrados';
+
+    let persLines = Object.entries(persCatMap).map(([cat, amt]) => `    • ${cat}: -$${amt.toFixed(2)}`).join('\n');
+    if (!persLines) persLines = '    • Sin gastos personales registrados';
 
     return `📊 *REPORTE CONTABLE MENSUAL - XFINITY*
 📅 *Mes:* ${monthLabel}
@@ -414,14 +451,20 @@ ${jobList || '  (Sin órdenes registradas)'}
 💵 *TOTAL COBRADO:* $${(totals.totalPaid || 0).toFixed(2)}
 ⏳ *PENDIENTE POR COBRAR:* $${(totals.totalPending || 0).toFixed(2)}
 
-💸 *RESUMEN DE GASTOS:*
-• Total Gastos: -$${(totals.totalExpenses || 0).toFixed(2)}
-${expenseLines}
+💸 *RESUMEN DE GASTOS (SEPARACIÓN NEGOCIO VS PERSONAL):*
+💼 *TRABAJO / NEGOCIO:* -$${totalBiz.toFixed(2)} (Deducible)
+${bizLines}
+
+👤 *PERSONAL / PRIVADO:* -$${totalPers.toFixed(2)}
+${persLines}
+
+• Total Egresos Combinados: -$${(totals.totalExpenses || 0).toFixed(2)}
 
 ━━━━━━━━━━━━━━━━━━━━
 💎 *BALANCE NETO REAL (EN MANO):*
-💵 Total Cobrado: $${(totals.totalPaid || 0).toFixed(2)}
-💸 Total Gastos:  -$${(totals.totalExpenses || 0).toFixed(2)}
+💵 Total Cobrado:     +$${(totals.totalPaid || 0).toFixed(2)}
+💼 Gastos de Trabajo: -$${totalBiz.toFixed(2)}
+👤 Gastos Personales: -$${totalPers.toFixed(2)}
 👉 *GANANCIA NETA:* $${(totals.netPaidBalance || 0).toFixed(2)} (${totals.marginPercent || 0}% de margen)
 
 📋 *DETALLE DE SEMANAS DEL MES:*
@@ -492,10 +535,39 @@ ${weeksLines || '  (No hay semanas registradas)'}
   const expenses = data?.expenses || [];
   const expensesByCategory = data?.expensesByCategory || {};
 
+  const { businessExpenses, personalExpenses, businessTotal, personalTotal } = useMemo(() => {
+    const biz = [];
+    const pers = [];
+    let bTot = 0;
+    let pTot = 0;
+    for (const exp of expenses) {
+      const amt = Number(exp.amount) || 0;
+      if (isPersonalExpense(exp)) {
+        pers.push(exp);
+        pTot += amt;
+      } else {
+        biz.push(exp);
+        bTot += amt;
+      }
+    }
+    return {
+      businessExpenses: biz,
+      personalExpenses: pers,
+      businessTotal: bTot,
+      personalTotal: pTot
+    };
+  }, [expenses]);
+
   const displayedExpenses = useMemo(() => {
-    if (!sortByAmountDesc) return expenses;
-    return [...expenses].sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0));
-  }, [expenses, sortByAmountDesc]);
+    let list = expenses;
+    if (expenseScopeFilter === 'business') {
+      list = businessExpenses;
+    } else if (expenseScopeFilter === 'personal') {
+      list = personalExpenses;
+    }
+    if (!sortByAmountDesc) return list;
+    return [...list].sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0));
+  }, [expenses, businessExpenses, personalExpenses, expenseScopeFilter, sortByAmountDesc]);
 
   return (
     <div className="space-y-4 max-w-md sm:max-w-lg mx-auto w-full pb-4">
@@ -813,6 +885,62 @@ ${weeksLines || '  (No hay semanas registradas)'}
             <span>Registrar Gasto de {formatMonthFriendly(selectedMonth)}</span>
           </button>
 
+          {/* Selector de Filtro de Gastos: Todos vs Negocio vs Personal */}
+          {expenses.length > 0 && (
+            <div className="grid grid-cols-3 gap-1.5 p-1 bg-[#0c131d] rounded-2xl border border-white/10 text-center">
+              <button
+                type="button"
+                onClick={() => setExpenseScopeFilter('all')}
+                className={`py-2 px-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  expenseScopeFilter === 'all'
+                    ? 'bg-slate-700/80 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                <span>Todos ({expenses.length})</span>
+                <span className="block text-[10px] font-mono text-slate-300 font-normal">
+                  -${totals.totalExpenses.toFixed(2)}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setExpenseScopeFilter('business')}
+                className={`py-2 px-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  expenseScopeFilter === 'business'
+                    ? 'bg-blue-600/90 text-white shadow-sm shadow-blue-900/50'
+                    : 'text-blue-300/80 hover:text-blue-200 hover:bg-blue-500/10'
+                }`}
+              >
+                <span className="flex items-center justify-center gap-1">
+                  <Briefcase className="w-3 h-3" />
+                  <span>Trabajo ({businessExpenses.length})</span>
+                </span>
+                <span className="block text-[10px] font-mono text-blue-200 font-normal">
+                  -${businessTotal.toFixed(2)}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setExpenseScopeFilter('personal')}
+                className={`py-2 px-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  expenseScopeFilter === 'personal'
+                    ? 'bg-rose-600/90 text-white shadow-sm shadow-rose-900/50'
+                    : 'text-rose-300/80 hover:text-rose-200 hover:bg-rose-500/10'
+                }`}
+              >
+                <span className="flex items-center justify-center gap-1">
+                  <User className="w-3 h-3" />
+                  <span>Personal ({personalExpenses.length})</span>
+                </span>
+                <span className="block text-[10px] font-mono text-rose-200 font-normal">
+                  -${personalTotal.toFixed(2)}
+                </span>
+              </button>
+            </div>
+          )}
+
           {/* Breakdown by Category */}
           {Object.keys(expensesByCategory).length > 0 && (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
@@ -914,6 +1042,13 @@ ${weeksLines || '  (No hay semanas registradas)'}
                           )}
                         </div>
                         <div className="text-[10px] text-slate-400 flex items-center gap-1.5 mt-0.5 flex-wrap">
+                          <span className={`text-[8.5px] font-bold px-1.5 py-0.2 rounded font-mono ${
+                            isPersonalExpense(exp)
+                              ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                              : 'bg-blue-500/15 text-blue-300 border border-blue-500/30'
+                          }`}>
+                            {isPersonalExpense(exp) ? '👤 Personal' : '💼 Trabajo'}
+                          </span>
                           <span className="font-medium text-amber-300/90">{exp.category}</span>
                           <span>•</span>
                           <span>{exp.expense_date}</span>
@@ -990,12 +1125,26 @@ ${weeksLines || '  (No hay semanas registradas)'}
                 <span>Total Cobrado:</span>
                 <span>+${totals.totalPaid.toFixed(2)}</span>
               </div>
+              <div className="flex justify-between text-blue-400 font-bold">
+                <span className="flex items-center gap-1.5">
+                  <Briefcase className="w-3.5 h-3.5" />
+                  <span>Gastos Trabajo (Deducibles):</span>
+                </span>
+                <span>-${businessTotal.toFixed(2)}</span>
+              </div>
               <div className="flex justify-between text-rose-400 font-bold">
-                <span>Total Gastos:</span>
+                <span className="flex items-center gap-1.5">
+                  <User className="w-3.5 h-3.5" />
+                  <span>Gastos Personales (Privados):</span>
+                </span>
+                <span>-${personalTotal.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between text-slate-400 text-[11px] border-t border-slate-800/60 pt-1">
+                <span>Total Egresos Combinados:</span>
                 <span>-${totals.totalExpenses.toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-cyan-300 font-black text-sm border-t border-slate-800/80 pt-2">
-                <span>Ganancia Neta:</span>
+                <span>Ganancia Neta (En Mano):</span>
                 <span>${totals.netPaidBalance.toFixed(2)}</span>
               </div>
             </div>

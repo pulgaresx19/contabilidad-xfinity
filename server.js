@@ -1984,11 +1984,29 @@ app.get('/api/monthly-summary', (req, res) => {
     const expenses = db.prepare('SELECT * FROM monthly_expenses WHERE month_key = ? ORDER BY expense_date DESC, id DESC').all(targetMonth);
 
     let totalExpenses = 0;
+    let totalBusinessExpenses = 0;
+    let totalPersonalExpenses = 0;
     const expensesByCategory = {};
+    const businessExpensesByCategory = {};
+    const personalExpensesByCategory = {};
+
+    const PERSONAL_CATS = new Set([
+      'Pago de Renta', 'Comida / Súper', 'Comida', 'Auto Personal', 'Teléfono / Internet', 'Salud & Médicos', 'Otros Personal'
+    ]);
+
     for (const exp of expenses) {
       const amt = Number(exp.amount) || 0;
       totalExpenses += amt;
       expensesByCategory[exp.category] = (expensesByCategory[exp.category] || 0) + amt;
+
+      const isPersonal = exp.expense_type === 'personal' || PERSONAL_CATS.has(exp.category);
+      if (isPersonal) {
+        totalPersonalExpenses += amt;
+        personalExpensesByCategory[exp.category] = (personalExpensesByCategory[exp.category] || 0) + amt;
+      } else {
+        totalBusinessExpenses += amt;
+        businessExpensesByCategory[exp.category] = (businessExpensesByCategory[exp.category] || 0) + amt;
+      }
     }
 
     const netPaidBalance = totalMonthPaid - totalExpenses;
@@ -2000,6 +2018,8 @@ app.get('/api/monthly-summary', (req, res) => {
       weeks: monthWeeks,
       expenses,
       expensesByCategory,
+      businessExpensesByCategory,
+      personalExpensesByCategory,
       totals: {
         totalWeeksCount: monthWeeks.length,
         completedWeeksCount: monthWeeks.filter(w => w.isPaid).length,
@@ -2009,6 +2029,8 @@ app.get('/api/monthly-summary', (req, res) => {
         totalPaid: totalMonthPaid,
         totalPending: totalMonthPending,
         totalExpenses: Math.round(totalExpenses * 100) / 100,
+        totalBusinessExpenses: Math.round(totalBusinessExpenses * 100) / 100,
+        totalPersonalExpenses: Math.round(totalPersonalExpenses * 100) / 100,
         netPaidBalance: Math.round(netPaidBalance * 100) / 100,
         netProjectedBalance: Math.round(netProjectedBalance * 100) / 100,
         marginPercent: totalMonthPaid > 0 ? Math.round((netPaidBalance / totalMonthPaid) * 100) : 0
@@ -2040,12 +2062,17 @@ app.get('/api/expenses', (req, res) => {
 
 app.post('/api/expenses', uploadExpense.any(), async (req, res) => {
   try {
-    const { expense_date, category, description, amount } = req.body || {};
+    const { expense_date, category, description, amount, expense_type } = req.body || {};
     const finalDesc = (description && description.trim()) || category || 'Gasto General';
     const parsedAmount = parseFloat(amount);
     if (isNaN(parsedAmount) || parsedAmount <= 0) {
       return res.status(400).json({ error: 'El monto debe ser un número mayor a 0' });
     }
+
+    const PERSONAL_CATS = new Set([
+      'Pago de Renta', 'Comida / Súper', 'Comida', 'Auto Personal', 'Teléfono / Internet', 'Salud & Médicos', 'Otros Personal'
+    ]);
+    const resolvedType = expense_type || (PERSONAL_CATS.has(category) ? 'personal' : 'business');
 
     const dateStr = expense_date || new Date().toISOString().split('T')[0];
     const parsedDate = parseDateParts(dateStr);
@@ -2077,17 +2104,18 @@ app.post('/api/expenses', uploadExpense.any(), async (req, res) => {
     }
 
     const stmt = db.prepare(`
-      INSERT INTO monthly_expenses (month_key, expense_date, category, description, amount, receipt_photo)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO monthly_expenses (month_key, expense_date, category, description, amount, receipt_photo, expense_type)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
 
     const result = stmt.run(
       month_key,
       dateStr,
-      category || 'Combustible',
+      category || 'Combustible Van',
       finalDesc,
       parseFloat(amount) || 0,
-      receiptPath
+      receiptPath,
+      resolvedType
     );
 
     const newExpense = db.prepare('SELECT * FROM monthly_expenses WHERE id = ?').get(result.lastInsertRowid);

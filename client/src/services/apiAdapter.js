@@ -476,10 +476,15 @@ export function initApiAdapter() {
 
             if (formData instanceof FormData) {
               const dateVal = formData.get('expense_date') || new Date().toISOString().split('T')[0];
+              const catVal = formData.get('category') || 'Combustible Van';
+              const typeVal = formData.get('expense_type') || (
+                ['Pago de Renta', 'Comida / Súper', 'Comida', 'Auto Personal', 'Teléfono / Internet', 'Salud & Médicos', 'Otros Personal'].includes(catVal) ? 'personal' : 'business'
+              );
               expenseData = {
                 month_key: formData.get('month_key') || dateVal.substring(0, 7),
                 expense_date: dateVal,
-                category: formData.get('category') || 'Combustible',
+                category: catVal,
+                expense_type: typeVal,
                 description: formData.get('description') || '',
                 amount: parseFloat(formData.get('amount')) || 0
               };

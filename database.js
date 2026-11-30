@@ -298,6 +298,9 @@ function initDb() {
   try {
     db.exec("ALTER TABLE week_receipts ADD COLUMN audit_summary TEXT");
   } catch (e) {}
+  try {
+    db.exec("ALTER TABLE monthly_expenses ADD COLUMN expense_type TEXT DEFAULT 'business'");
+  } catch (e) {}
 
   // Cache for geocoding coordinates so we never re-request the same address
   db.exec(`

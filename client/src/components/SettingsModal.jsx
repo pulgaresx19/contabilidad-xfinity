@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Settings, Save, Check, Calendar, DollarSign, ShieldCheck, Sun, Moon, Monitor, Sparkles, Wifi, MessageSquare, RotateCcw, ChevronRight, ChevronDown, Lock } from 'lucide-react';
+import { X, Settings, Save, Check, Calendar, DollarSign, ShieldCheck, Sun, Moon, Monitor, Sparkles, Wifi, MessageSquare, RotateCcw, ChevronRight, ChevronDown, Lock, Car, FileText } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { getAuraCoreUrl, setAuraCoreUrl, resetAuraCoreUrl, checkAuraCoreHealth } from '../services/auraService';
 import { DEFAULT_SMS_TEMPLATE } from '../utils/smsUtils';
@@ -27,7 +27,8 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
     footage_extra_rate: '25.00',
     cutoff_day: '0',
     sms_template: DEFAULT_SMS_TEMPLATE,
-    rate_card: DEFAULT_RATE_CARD
+    rate_card: DEFAULT_RATE_CARD,
+    mileage_tracking_enabled: false
   });
   const [loading, setLoading] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -37,7 +38,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
   const [auraPinEdited, setAuraPinEdited] = useState(false);
   const [auraHealth, setAuraHealth] = useState(null);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
-  const [showTiers, setShowTiers] = useState(false);
+  const [isRateCardExpanded, setIsRateCardExpanded] = useState(false);
 
   const testAuraConnection = async (customUrl, isInitialOpen = false) => {
     if (!isInitialOpen && (auraPinEdited || !auraPinAuthorized)) {
@@ -102,7 +103,8 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
               footage_extra_rate: data.footage_extra_rate || '25.00',
               cutoff_day: String(cutoffVal),
               sms_template: data.sms_template && String(data.sms_template).trim() ? data.sms_template : DEFAULT_SMS_TEMPLATE,
-              rate_card: card
+              rate_card: card,
+              mileage_tracking_enabled: data.mileage_tracking_enabled === '1' || data.mileage_tracking_enabled === true
             });
           }
         })
@@ -216,7 +218,8 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
           footage_extra_rate: settings.footage_extra_rate,
           cutoff_day: settings.cutoff_day,
           sms_template: settings.sms_template && String(settings.sms_template).trim() ? settings.sms_template.trim() : DEFAULT_SMS_TEMPLATE,
-          rate_card: settings.rate_card
+          rate_card: settings.rate_card,
+          mileage_tracking_enabled: settings.mileage_tracking_enabled ? '1' : '0'
         })
       });
 
@@ -353,29 +356,55 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
           </div>
 
           {/* 3. TARIFARIO OFICIAL DE CÓDIGOS DE PAGO (EMPIRE CABLE / XFINITY) */}
-          <div className="bg-[#16202c]/95 border border-white/10 rounded-2xl p-3 sm:p-4 space-y-3.5 shadow-md">
-            <div className="flex items-center justify-between pb-2 border-b border-white/10">
-              <div>
-                <span className="text-xs font-bold text-cyan-400 uppercase tracking-wider flex items-center gap-1.5">
+          <div className="bg-[#16202c]/95 border border-white/10 rounded-2xl p-3 sm:p-4 shadow-md transition-all">
+            <div
+              onClick={() => setIsRateCardExpanded((prev) => !prev)}
+              className={`flex items-center justify-between cursor-pointer select-none group ${
+                isRateCardExpanded ? 'pb-3 border-b border-white/10' : ''
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0 pr-3">
+                <div className="p-2 rounded-xl bg-cyan-950/50 border border-cyan-800/40 text-cyan-400 group-hover:bg-cyan-900/50 transition shrink-0">
                   <DollarSign className="h-4 w-4" />
-                  <span>Tarifario Oficial de Códigos de Pago</span>
-                </span>
-                <p className="text-[10.5px] text-slate-300 mt-0.5">
-                  Estructura oficial del comprobante de nómina de Empire Cable (100% editable)
-                </p>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-bold text-cyan-400 uppercase tracking-wider block">
+                    Tarifario Oficial de Códigos de Pago
+                  </span>
+                  <p className="text-[10.5px] text-slate-400 group-hover:text-slate-300 transition mt-0.5 truncate">
+                    Presiona para ver o editar las tarifas oficiales y códigos de pago
+                  </p>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={handleResetRateCard}
-                title="Restablecer tarifas de fábrica"
-                className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10.5px] font-semibold rounded-lg border border-white/10 transition active:scale-95 shadow-sm cursor-pointer"
-              >
-                <RotateCcw className="h-3 w-3 text-cyan-400" />
-                <span>Restablecer</span>
-              </button>
+
+              <div className="p-1 rounded-lg bg-slate-800/80 border border-white/10 text-slate-400 group-hover:text-cyan-400 transition shrink-0">
+                {isRateCardExpanded ? (
+                  <ChevronDown className="h-4 w-4 text-cyan-400" />
+                ) : (
+                  <ChevronRight className="h-4 w-4 text-slate-400 group-hover:translate-x-0.5 transition-transform" />
+                )}
+              </div>
             </div>
 
-            {/* TABLA PRINCIPAL: TRABAJOS BASE Y CRUCES */}
+            {isRateCardExpanded && (
+              <div className="space-y-3 pt-3 animate-in fade-in duration-200">
+                {/* Barra de utilidades: Nota y Botón Restablecer */}
+                <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/5">
+                  <span className="text-[10.5px] text-slate-400">
+                    Tarifas 100% editables sincronizadas con el escáner y la IA
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetRateCard}
+                    title="Restablecer tarifas de fábrica"
+                    className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10.5px] font-semibold rounded-lg border border-white/10 transition active:scale-95 shadow-sm cursor-pointer shrink-0"
+                  >
+                    <RotateCcw className="h-3 w-3 text-cyan-400" />
+                    <span>Restablecer</span>
+                  </button>
+                </div>
+
+                {/* TABLA PRINCIPAL: TRABAJOS BASE Y CRUCES */}
             <div className="overflow-hidden rounded-xl border border-white/10 bg-[#0c131d]">
               {/* Encabezado de Columnas (Estilo Hoja de Liquidación) */}
               <div className="grid grid-cols-12 gap-1 px-3 py-2 bg-[#131d2a] text-[9.5px] font-black uppercase tracking-wider text-slate-400 border-b border-white/10">
@@ -614,6 +643,8 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
               * Todos los códigos y textos son idénticos a los del comprobante oficial de Empire Cable. Cualquier cambio que guardes se sincronizará automáticamente con el escáner y la auditoría con IA.
             </p>
           </div>
+        )}
+      </div>
 
           {/* 4. DÍA DE CIERRE SEMANAL (SEMANARIO LINEAL) */}
           <div className="bg-[#16202c]/90 border border-white/10 rounded-2xl p-3.5 space-y-3 shadow-sm">
@@ -671,7 +702,67 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
             </div>
           </div>
 
-          {/* 5. MENSAJE AUTOMÁTICO (SMS) */}
+          {/* 5. CONTROL FISCAL Y BITÁCORA DE MILLAJE (IRS / 1099) */}
+          <div className="bg-[#16202c]/90 border border-white/10 rounded-2xl p-3.5 space-y-3 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-cyan-400 uppercase tracking-wider flex items-center gap-1.5">
+                <FileText className="h-4 w-4 shrink-0 text-cyan-400" />
+                <span>Control Fiscal y Millaje (IRS / 1099)</span>
+              </span>
+              <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border transition ${
+                settings.mileage_tracking_enabled
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  : 'bg-white/5 border-white/10 text-slate-400'
+              }`}>
+                {settings.mileage_tracking_enabled ? 'Habilitado ✓' : 'Desactivado'}
+              </span>
+            </div>
+
+            <p className="text-[11px] text-slate-300 leading-snug">
+              Activa el registro inteligente de jornada diaria, inicio de ruta y cálculo de retorno al hotel para la bitácora de deducción de taxes del IRS:
+            </p>
+
+            {/* Switch / Toggle Interactivo */}
+            <div 
+              onClick={() => setSettings((prev) => ({ ...prev, mileage_tracking_enabled: !prev.mileage_tracking_enabled }))}
+              className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer select-none transition active:scale-[0.99] ${
+                settings.mileage_tracking_enabled
+                  ? 'bg-cyan-950/30 border-cyan-500/40 shadow-sm'
+                  : 'bg-[#0f1722] border-white/10 hover:border-white/20'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0 pr-2">
+                <div className={`p-2 rounded-xl border shrink-0 transition ${
+                  settings.mileage_tracking_enabled
+                    ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                    : 'bg-slate-800 text-slate-400 border-white/10'
+                }`}>
+                  <Car className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-bold text-white block">
+                    Bitácora de jornada y millaje vehicular
+                  </span>
+                  <span className="text-[10.5px] text-slate-400 block mt-0.5">
+                    {settings.mileage_tracking_enabled
+                      ? 'Activo: Controlará inicio de jornada, horas y millas por parada'
+                      : 'Apagado: El botón de GPS abre mapas directo sin registrar nada'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Toggle switch visual */}
+              <div className={`w-11 h-6 rounded-full transition-colors p-0.5 flex items-center shrink-0 border ${
+                settings.mileage_tracking_enabled
+                  ? 'bg-cyan-500 border-cyan-400 justify-end'
+                  : 'bg-slate-800 border-white/20 justify-start'
+              }`}>
+                <div className="w-5 h-5 rounded-full bg-white shadow-md transition-transform" />
+              </div>
+            </div>
+          </div>
+
+          {/* 6. MENSAJE AUTOMÁTICO (SMS) */}
           <div className="bg-[#16202c]/90 border border-white/10 rounded-2xl p-3.5 space-y-2.5 shadow-sm">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">

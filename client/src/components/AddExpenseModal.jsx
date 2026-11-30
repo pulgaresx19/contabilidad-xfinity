@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { 
   X, DollarSign, Calendar, Tag, FileText, Camera, 
   Upload, Fuel, Wrench, Car, Utensils, Smartphone, Shield, Package, Home, Check,
-  AlertCircle, SlidersHorizontal, RotateCcw, ZoomIn
+  AlertCircle, SlidersHorizontal, RotateCcw, ZoomIn, Briefcase, User, Hotel, HeartPulse
 } from 'lucide-react';
 import { getLocalDateStr } from '../utils/dateUtils';
 import { compressImageFile } from '../utils/watermark';
@@ -24,19 +24,29 @@ function getStoredQuickAmounts() {
   return DEFAULT_QUICK_AMOUNTS;
 }
 
-const CATEGORIES = [
-  { id: 'Pago de Renta', label: 'Pago de Renta', icon: Home, color: 'text-rose-400' },
-  { id: 'Vehículo', label: 'Vehículo / Van', icon: Car, color: 'text-blue-400' },
-  { id: 'Combustible', label: 'Combustible', icon: Fuel, color: 'text-amber-400' },
-  { id: 'Comida', label: 'Comida', icon: Utensils, color: 'text-orange-400' },
-  { id: 'Seguros y Licencia', label: 'Seguros y Licencia', icon: Shield, color: 'text-purple-400' },
-  { id: 'Teléfono', label: 'Teléfono', icon: Smartphone, color: 'text-emerald-400' },
-  { id: 'Herramientas', label: 'Herramientas', icon: Wrench, color: 'text-cyan-400' },
-  { id: 'Otros Gastos', label: 'Otros Gastos', icon: Package, color: 'text-slate-400' },
+export const BUSINESS_CATEGORIES = [
+  { id: 'Vehículo', label: 'Vehículo / Van', desc: 'Taller, llantas, mecánico', icon: Car, color: 'text-blue-400' },
+  { id: 'Combustible', label: 'Combustible Van', desc: 'Gasolina y diésel de trabajo', icon: Fuel, color: 'text-amber-400' },
+  { id: 'Herramientas', label: 'Herramientas', desc: 'Taladros, palas, spray', icon: Wrench, color: 'text-cyan-400' },
+  { id: 'Seguros y Licencia', label: 'Seguros & Licencias', desc: 'General Liability, licencias', icon: Shield, color: 'text-purple-400' },
+  { id: 'Alojamiento', label: 'Hoteles / Estancias', desc: 'Hospedaje de trabajo', icon: Hotel, color: 'text-emerald-400' },
+  { id: 'Otros Gastos', label: 'Otros Trabajo', desc: 'Gastos operativos de calle', icon: Briefcase, color: 'text-slate-300' },
 ];
 
+export const PERSONAL_CATEGORIES = [
+  { id: 'Pago de Renta', label: 'Pago de Renta', desc: 'Vivienda residencial', icon: Home, color: 'text-rose-400' },
+  { id: 'Comida', label: 'Comida / Súper', desc: 'Alimentación personal y súper', icon: Utensils, color: 'text-orange-400' },
+  { id: 'Auto Personal', label: 'Auto Personal', desc: 'Vehículo privado familiar', icon: Car, color: 'text-indigo-400' },
+  { id: 'Teléfono', label: 'Teléfono / Internet', desc: 'Plan móvil y conectividad', icon: Smartphone, color: 'text-teal-400' },
+  { id: 'Salud y Médicos', label: 'Salud & Médicos', desc: 'Farmacia y consultas', icon: HeartPulse, color: 'text-pink-400' },
+  { id: 'Otros Personal', label: 'Otros Personal', desc: 'Gastos personales varios', icon: User, color: 'text-slate-400' },
+];
+
+export const CATEGORIES = [...BUSINESS_CATEGORIES, ...PERSONAL_CATEGORIES];
+
 export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initialDate }) {
-  const [category, setCategory] = useState(CATEGORIES[0].id);
+  const [expenseScope, setExpenseScope] = useState('business'); // 'business' | 'personal'
+  const [category, setCategory] = useState(BUSINESS_CATEGORIES[0].id);
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [expenseDate, setExpenseDate] = useState(initialDate || getLocalDateStr());
@@ -90,6 +100,7 @@ export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initi
       const formData = new FormData();
       formData.append('expense_date', expenseDate);
       formData.append('category', category);
+      formData.append('expense_type', expenseScope);
       formData.append('description', description.trim() || category);
       formData.append('amount', numAmount);
       receiptFiles.forEach((file) => {
@@ -175,8 +186,8 @@ export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initi
           </div>
 
           <div className="bg-[#141d2a] border border-amber-500/25 rounded-2xl py-2 px-2 flex flex-col items-center justify-center min-h-[58px] shadow-sm min-w-0">
-            <span className="block text-[9.5px] uppercase tracking-wider text-slate-400 font-bold mb-1">
-              Categoría
+            <span className="block text-[9px] uppercase tracking-wider text-slate-400 font-bold mb-0.5">
+              {expenseScope === 'business' ? '💼 Negocio' : '👤 Personal'}
             </span>
             <span className="text-xs sm:text-sm font-black text-amber-300 font-mono leading-none truncate w-full px-1 block" title={category}>
               {category}
@@ -355,13 +366,63 @@ export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initi
               </div>
             </div>
 
-            {/* Selección de Categoría */}
+            {/* Selección de Tipo (Negocio vs Personal) y Categoría */}
             <div>
-              <label className="block text-[10px] uppercase font-bold tracking-wider text-slate-400 mb-1.5">
-                Categoría
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-[10px] uppercase font-bold tracking-wider text-slate-400">
+                  Tipo de Gasto & Categoría
+                </label>
+                <span className={`text-[9.5px] font-black px-2 py-0.5 rounded-md font-mono ${
+                  expenseScope === 'business'
+                    ? 'bg-blue-500/15 text-blue-300 border border-blue-500/30'
+                    : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                }`}>
+                  {expenseScope === 'business' ? '💼 Trabajo / Negocio' : '👤 Privado / Personal'}
+                </span>
+              </div>
+
+              {/* Selector Segmentado de 2 Enunciados */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#0c131d] rounded-xl border border-white/10 mb-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpenseScope('business');
+                    if (!BUSINESS_CATEGORIES.some((c) => c.id === category)) {
+                      setCategory(BUSINESS_CATEGORIES[0].id);
+                    }
+                  }}
+                  className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition active:scale-95 cursor-pointer ${
+                    expenseScope === 'business'
+                      ? 'bg-blue-600 text-white shadow-md shadow-blue-900/50'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                  }`}
+                >
+                  <Briefcase className="w-3.5 h-3.5" />
+                  <span>Negocio / Trabajo</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpenseScope('personal');
+                    if (!PERSONAL_CATEGORIES.some((c) => c.id === category)) {
+                      setCategory(PERSONAL_CATEGORIES[0].id);
+                    }
+                  }}
+                  className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition active:scale-95 cursor-pointer ${
+                    expenseScope === 'personal'
+                      ? 'bg-rose-600 text-white shadow-md shadow-rose-900/50'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                  }`}
+                >
+                  <User className="w-3.5 h-3.5" />
+                  <span>Personal</span>
+                </button>
+              </div>
+
+              {/* 6 Categorías exactas del ámbito activo */}
               <div className="grid grid-cols-2 gap-1.5">
-                {CATEGORIES.map((cat) => {
+                {(expenseScope === 'business' ? BUSINESS_CATEGORIES : PERSONAL_CATEGORIES).map((cat) => {
                   const Icon = cat.icon;
                   const isSelected = category === cat.id;
                   return (
@@ -369,14 +430,18 @@ export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initi
                       type="button"
                       key={cat.id}
                       onClick={() => setCategory(cat.id)}
-                      className={`flex items-center gap-2 p-2 rounded-xl border text-left text-xs transition ${
+                      className={`flex items-center gap-2 p-2 rounded-xl border text-left text-xs transition cursor-pointer ${
                         isSelected
-                          ? 'border-rose-500/60 bg-rose-500/15 text-white font-bold ring-1 ring-rose-500/30'
+                          ? expenseScope === 'business'
+                            ? 'border-blue-500/70 bg-blue-500/20 text-white font-bold ring-1 ring-blue-500/40 shadow-sm'
+                            : 'border-rose-500/70 bg-rose-500/20 text-white font-bold ring-1 ring-rose-500/40 shadow-sm'
                           : 'border-white/5 bg-[#16202c] text-slate-400 hover:text-slate-200 hover:bg-[#1f2d3d]'
                       }`}
                     >
-                      <Icon className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-rose-400' : cat.color}`} />
-                      <span className="truncate text-[11px]">{cat.label}</span>
+                      <Icon className={`w-3.5 h-3.5 shrink-0 ${isSelected ? (expenseScope === 'business' ? 'text-blue-300' : 'text-rose-300') : cat.color}`} />
+                      <div className="min-w-0">
+                        <span className="truncate text-[11px] block">{cat.label}</span>
+                      </div>
                     </button>
                   );
                 })}
