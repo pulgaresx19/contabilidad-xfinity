@@ -705,16 +705,16 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
           {/* 5. CONTROL FISCAL Y BITÁCORA DE MILLAJE (IRS / 1099) */}
           <div className="bg-[#16202c]/90 border border-white/10 rounded-2xl p-3.5 space-y-3 shadow-sm">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-cyan-400 uppercase tracking-wider flex items-center gap-1.5">
+              <span className="text-xs font-bold text-cyan-400 uppercase tracking-wider flex items-center gap-1.5 min-w-0 truncate">
                 <FileText className="h-4 w-4 shrink-0 text-cyan-400" />
-                <span>Control Fiscal y Millaje (IRS / 1099)</span>
+                <span className="truncate">Control Fiscal y Millaje (IRS / 1099)</span>
               </span>
-              <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border transition ${
+              <span className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full border whitespace-nowrap shrink-0 transition ${
                 settings.mileage_tracking_enabled
                   ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
                   : 'bg-white/5 border-white/10 text-slate-400'
               }`}>
-                {settings.mileage_tracking_enabled ? 'Habilitado ✓' : 'Desactivado'}
+                {settings.mileage_tracking_enabled ? 'Habilitado' : 'Desactivado'}
               </span>
             </div>
 
