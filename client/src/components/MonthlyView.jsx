@@ -123,6 +123,11 @@ export default function MonthlyView({
     }
   }, [data]);
 
+  // Opción B: Cuando se cambia de mes, resetear la sub-pestaña a "semanas" (la primera por defecto)
+  useEffect(() => {
+    setActiveSubTab('weeks');
+  }, [selectedMonth]);
+
   const copyWeeklyAudit = (w) => {
     const jobList = (w.orders || []).map((o, idx) => 
       `  ${idx + 1}. Job #${o.job_id}: ${o.address} (${o.drop_footage || 0} ft, ${formatCableType(o.cable_type)}) - $${o.rate_calculated || 0}`

@@ -296,6 +296,15 @@ export default function HistoryView({
     }
   }, [summaryData]);
 
+  // Opción B: Cuando el usuario cambia de sub-pestaña (Diario, Semanal, Mensual, Historial) o de año,
+  // se resetean limpiamente los filtros a su estado general ("Todos") para consistencia total.
+  useEffect(() => {
+    setWeekStatusFilter('ALL');
+    setOrderStatusFilter('ALL');
+    setOrderSearch('');
+    setWeekSearch('');
+  }, [subTab, selectedYear]);
+
   // Filtered list of historical orders for the selected year with smart cable search (Fibra / RG6 / RG11)
   const filteredAllOrders = yearOrders.filter((o) => {
     const q = orderSearch.toLowerCase().trim();

@@ -147,17 +147,17 @@ export default function DayFinancialModal({
           </div>
         </div>
 
-        {/* 3. Filtros Segmentados 4 Columnas: Realizados, Pendientes, Cancelados, Todos */}
-        <div className="px-3 sm:px-4 py-2 border-b border-white/5 bg-[#101722] shrink-0">
-          <div className="grid grid-cols-4 gap-1 bg-[#121922] p-1 rounded-xl border border-white/5 text-[10px] font-bold text-center">
+        {/* 3. Filtros Segmentados 4 Columnas: Realizados, Pendientes, Cancelados, Todos (Estilo Cierre Diario Cockpit) */}
+        <div className="px-3 sm:px-4 py-2 border-b border-white/10 bg-[#0f1722]/95 shrink-0">
+          <div className="grid grid-cols-4 gap-1 bg-[#131b26] p-1 rounded-2xl border border-white/10 text-[10px] font-bold text-center shadow-md">
             {/* 1. Realizados */}
             <button
               type="button"
               onClick={() => setFilter('completed')}
-              className={`py-1.5 px-0.5 rounded-lg transition font-bold truncate cursor-pointer ${
+              className={`py-1.5 px-0.5 rounded-xl transition font-black truncate cursor-pointer ${
                 filter === 'completed'
-                  ? 'bg-emerald-500 text-slate-950 font-black shadow-sm'
-                  : 'text-slate-400 hover:text-white hover:bg-white/5'
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm'
+                  : 'text-slate-400 hover:text-white border border-transparent'
               }`}
               title="Ver trabajos realizados"
             >
@@ -169,10 +169,10 @@ export default function DayFinancialModal({
             <button
               type="button"
               onClick={() => setFilter('pending')}
-              className={`py-1.5 px-0.5 rounded-lg transition font-bold truncate cursor-pointer ${
+              className={`py-1.5 px-0.5 rounded-xl transition font-black truncate cursor-pointer ${
                 filter === 'pending'
-                  ? 'bg-amber-500 text-slate-950 font-black shadow-sm'
-                  : 'text-slate-400 hover:text-white hover:bg-white/5'
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm'
+                  : 'text-slate-400 hover:text-white border border-transparent'
               }`}
               title="Ver trabajos pendientes"
             >
@@ -184,10 +184,10 @@ export default function DayFinancialModal({
             <button
               type="button"
               onClick={() => setFilter('cancelled')}
-              className={`py-1.5 px-0.5 rounded-lg transition font-bold truncate cursor-pointer ${
+              className={`py-1.5 px-0.5 rounded-xl transition font-black truncate cursor-pointer ${
                 filter === 'cancelled'
-                  ? 'bg-rose-600 text-white font-black shadow-sm shadow-rose-500/30'
-                  : 'text-slate-400 hover:text-white hover:bg-white/5'
+                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-sm'
+                  : 'text-slate-400 hover:text-white border border-transparent'
               }`}
               title="Ver trabajos cancelados"
             >
@@ -199,10 +199,10 @@ export default function DayFinancialModal({
             <button
               type="button"
               onClick={() => setFilter('all')}
-              className={`py-1.5 px-0.5 rounded-lg transition font-bold truncate cursor-pointer ${
+              className={`py-1.5 px-0.5 rounded-xl transition font-black truncate cursor-pointer ${
                 filter === 'all'
-                  ? 'bg-cyan-500 text-slate-950 font-black shadow-sm'
-                  : 'text-slate-400 hover:text-white hover:bg-white/5'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
+                  : 'text-slate-400 hover:text-white border border-transparent'
               }`}
               title="Ver todos los trabajos"
             >
@@ -241,12 +241,12 @@ export default function DayFinancialModal({
               return (
                 <div
                   key={ord.id || idx}
-                  className={`p-2.5 rounded-2xl border transition select-none flex flex-col gap-1.5 ${
+                  className={`bg-[#131b26] border rounded-2xl p-2.5 sm:p-3 transition select-none flex flex-col gap-1.5 shadow-md ${
                     isCompleted
-                      ? 'bg-emerald-950/20 border-emerald-500/30'
+                      ? 'border-emerald-500/35 shadow-emerald-500/5'
                       : isCancelled
-                      ? 'bg-rose-950/20 border-rose-500/30'
-                      : 'bg-[#16202c]/90 border-amber-500/30'
+                      ? 'border-rose-500/35 shadow-rose-500/5'
+                      : 'border-amber-500/35 shadow-amber-500/5'
                   }`}
                 >
                   {/* Fila Superior: Parada + Dirección + Tarifa */}

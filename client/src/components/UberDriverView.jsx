@@ -188,6 +188,13 @@ export default function UberDriverView({
     }
   }, [activeDate, orders]);
 
+  // Opción B: Cuando la tarjeta de jornada se colapsa, resetear el filtro para que al expandir siempre inicie en "Todos"
+  useEffect(() => {
+    if (drawerState !== 'expanded') {
+      setStatusFilter('ALL');
+    }
+  }, [drawerState]);
+
   // Date picker ref for direct calendar jump
   const dateInputRef = useRef(null);
 
@@ -3181,28 +3188,48 @@ export default function UberDriverView({
                     </h3>
                   </div>
 
-                  <div className="grid grid-cols-4 gap-1 bg-[#121922] p-1 rounded-2xl border border-white/5 text-[10px] font-bold text-center">
+                  <div className="grid grid-cols-4 gap-1 bg-[#131b26] p-1 rounded-2xl border border-white/10 text-[10px] font-bold text-center shadow-md">
                     <button
+                      type="button"
                       onClick={() => setStatusFilter('ALL')}
-                      className={`py-1.5 rounded-xl transition ${statusFilter === 'ALL' ? 'bg-[#007AFF] text-white shadow-sm font-black' : 'text-slate-400'}`}
+                      className={`py-1.5 rounded-xl transition font-black cursor-pointer ${
+                        statusFilter === 'ALL'
+                          ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
                     >
                       Todos ({activeOrders.length})
                     </button>
                     <button
+                      type="button"
                       onClick={() => setStatusFilter('Pendiente')}
-                      className={`py-1.5 rounded-xl transition ${statusFilter === 'Pendiente' ? 'bg-[#FF9500] text-white shadow-sm font-black' : 'text-slate-400'}`}
+                      className={`py-1.5 rounded-xl transition font-black cursor-pointer ${
+                        statusFilter === 'Pendiente'
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
                     >
                       Pend. ({dayPending.length})
                     </button>
                     <button
+                      type="button"
                       onClick={() => setStatusFilter('Completado')}
-                      className={`py-1.5 rounded-xl transition ${statusFilter === 'Completado' ? 'bg-[#34C759] text-white shadow-sm font-black' : 'text-slate-400'}`}
+                      className={`py-1.5 rounded-xl transition font-black cursor-pointer ${
+                        statusFilter === 'Completado'
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
                     >
                       Hechos ({dayCompleted.length})
                     </button>
                     <button
+                      type="button"
                       onClick={() => setStatusFilter('No Realizado')}
-                      className={`py-1.5 rounded-xl transition cursor-pointer ${statusFilter === 'No Realizado' ? 'bg-rose-600 text-white shadow-sm shadow-rose-500/30 font-black' : 'text-slate-400'}`}
+                      className={`py-1.5 rounded-xl transition font-black cursor-pointer ${
+                        statusFilter === 'No Realizado'
+                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-sm'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
                     >
                       Canc. ({dayCancelled.length})
                     </button>
