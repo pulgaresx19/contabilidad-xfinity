@@ -494,65 +494,69 @@ ${weeksLines || '  (No hay semanas registradas)'}
 
   return (
     <div className="space-y-4 max-w-md sm:max-w-lg mx-auto w-full pb-4">
-      {/* 1. SELECTOR DEL MES (COCKPIT STYLE) */}
-      <div className="bg-[#131b26] border border-white/10 rounded-2xl p-2.5 flex items-center justify-between shadow-md">
-        <button
-          onClick={handlePrevMonth}
-          className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 text-slate-300 hover:text-white transition active:scale-95 border border-white/5"
-          title="Mes Anterior"
-        >
-          <ChevronLeft className="w-5 h-5" />
-        </button>
-
-        <div className="text-center flex flex-col items-center justify-center">
-          <div className="text-base font-extrabold text-white capitalize flex items-center justify-center gap-1.5 leading-tight">
-            <Calendar className="w-4 h-4 text-cyan-400" />
-            <span>{formatMonthFriendly(selectedMonth)}</span>
-          </div>
-          {selectedMonth === getCurrentMonthStr() ? (
-            <span className="text-[10px] leading-none h-3.5 flex items-center justify-center text-emerald-400 font-bold tracking-wide uppercase mt-1 select-none">
-              Mes Actual
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={handleTodayMonth}
-              className="text-[10px] leading-none h-3.5 flex items-center justify-center p-0 text-cyan-400 hover:text-cyan-300 font-bold tracking-wide uppercase transition mt-1 cursor-pointer select-none"
-            >
-              Ir al Mes Actual
-            </button>
-          )}
-        </div>
-
-        <button
-          onClick={handleNextMonth}
-          className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 text-slate-300 hover:text-white transition active:scale-95 border border-white/5"
-          title="Mes Siguiente"
-        >
-          <ChevronRight className="w-5 h-5" />
-        </button>
-      </div>
-
-      {/* 2. TARJETA PRINCIPAL: BALANCE NETO MENSUAL (COCKPIT HUD) */}
-      <div className="relative overflow-hidden rounded-3xl bg-[#0f1722]/95 border border-white/10 p-5 shadow-xl">
+      {/* 1. CARD PRINCIPAL COCKPIT: SELECTOR DEL MES INTEGRADO + BALANCE NETO MENSUAL */}
+      <div className="relative overflow-hidden rounded-3xl bg-[#0f1722]/95 border border-white/10 p-4 sm:p-5 shadow-xl backdrop-blur-xl space-y-3.5">
         <div className="absolute top-0 right-0 w-36 h-36 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
         <div className="absolute bottom-0 left-0 w-36 h-36 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
 
-        <div className="relative z-10 space-y-4">
-          <div className="flex items-center justify-between">
+        <div className="relative z-10 space-y-3.5">
+          {/* Barra Superior Integrada: Selector del Mes (Estilo Semanal / Diario Cockpit) */}
+          <div className="flex items-center justify-between bg-[#131b26] px-3 py-2 rounded-2xl border border-white/8 shadow-xs">
+            <button
+              type="button"
+              onClick={handlePrevMonth}
+              className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-white/5 transition active:scale-95 cursor-pointer"
+              title="Mes Anterior"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+
             <div className="flex items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
+              <div className="flex items-center gap-1.5">
+                <Calendar className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                <span className="text-xs font-black text-white font-mono tracking-wide">
+                  {selectedMonth === getCurrentMonthStr()
+                    ? `${formatMonthFriendly(selectedMonth)} (Mes Actual)`
+                    : formatMonthFriendly(selectedMonth)}
+                </span>
+              </div>
+              {selectedMonth !== getCurrentMonthStr() && (
+                <button
+                  type="button"
+                  onClick={handleTodayMonth}
+                  className="text-[9px] bg-cyan-950 text-cyan-300 border border-cyan-800 px-1.5 py-0.5 rounded-md font-bold hover:bg-cyan-900 cursor-pointer transition select-none"
+                >
+                  Ir al actual
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleNextMonth}
+              className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-white/5 transition active:scale-95 cursor-pointer"
+              title="Mes Siguiente"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+
+          {/* Encabezado de Balance Neto */}
+          <div className="flex items-center justify-between pt-0.5">
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Balance Neto Mensual
               </span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+              <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
                 {totals.marginPercent}% Margen
               </span>
             </div>
-            <div className="text-[11px] text-slate-400 font-medium">
+            <div className="text-[10.5px] text-cyan-400 font-mono font-medium">
               {totals.totalWeeksCount} {totals.totalWeeksCount === 1 ? 'semana' : 'semanas'}
             </div>
           </div>
 
+          {/* Monto Principal */}
           <div>
             <div className="flex items-baseline gap-1.5">
               <span className="text-3xl sm:text-4xl font-black font-mono tracking-tight text-white drop-shadow-[0_0_12px_rgba(52,211,153,0.3)]">
@@ -662,15 +666,6 @@ ${weeksLines || '  (No hay semanas registradas)'}
       {/* SUBTAB 1: SEMANAS DEL MES */}
       {activeSubTab === 'weeks' && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-xs font-bold text-slate-300">
-              Semanas que completaron {formatMonthFriendly(selectedMonth)}
-            </span>
-            <span className="text-xs text-emerald-400 font-bold">
-              ${totals.totalPaid.toFixed(2)} Cobrado
-            </span>
-          </div>
-
           {weeks.length === 0 ? (
             <EmptyStateCard
               icon={Calendar}

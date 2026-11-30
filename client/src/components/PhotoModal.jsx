@@ -153,12 +153,11 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
         }
         if (onPhotoUpdated) onPhotoUpdated();
 
-        // Auto-avanzar al siguiente paso si está habilitado
-        if (autoAdvance) {
-          const currentIdx = PHOTO_STEPS.findIndex(s => s.id === category);
-          if (currentIdx !== -1 && currentIdx < PHOTO_STEPS.length - 1) {
-            setCategory(PHOTO_STEPS[currentIdx + 1].id);
-          }
+        // Auto-avanzar inteligentemente al siguiente paso faltante
+        if (autoAdvance && category !== 'Constancia No Realizado') {
+          const updatedPhotos = [...(localPhotosOverride || order.photos || []), ...(data.photos || [])];
+          const remainingWorkPhotos = updatedPhotos.filter(p => p.category !== 'Constancia No Realizado');
+          setCategory(getNextPendingStep(remainingWorkPhotos, category));
         }
       } else {
         setError(data.error || 'Error al subir fotos');
@@ -254,15 +253,19 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
     if (!confirm('¿Eliminar esta foto de evidencia?')) return;
 
     // 1. Eliminación optimista inmediata en la UI local para que desaparezca al instante
-    setLocalPhotosOverride(prev => {
-      const base = prev !== null ? prev : (order.photos || []);
-      return base.filter(p => p.id !== photoId && String(p.id) !== String(photoId));
-    });
+    const base = localPhotosOverride !== null ? localPhotosOverride : (order.photos || []);
+    const remaining = base.filter(p => p.id !== photoId && String(p.id) !== String(photoId));
+    setLocalPhotosOverride(remaining);
 
-    // 2. Si la foto eliminada es la que está en preview pantalla completa, cerrarla
+    // 2. Deducir inteligentemente el primer paso que queda pendiente tras eliminar la foto
+    const remainingWorkPhotos = remaining.filter(p => p.category !== 'Constancia No Realizado');
+    const nextPending = getNextPendingStep(remainingWorkPhotos);
+    setCategory(nextPending);
+
+    // 3. Si la foto eliminada es la que está en preview pantalla completa, cerrarla
     setPreviewPhoto(prev => {
       if (!prev) return null;
-      const targetPhoto = (localPhotosOverride || order.photos || []).find(p => p.id === photoId);
+      const targetPhoto = base.find(p => p.id === photoId || String(p.id) === String(photoId));
       const targetSrc = targetPhoto ? (targetPhoto.photo_data || `/uploads/${targetPhoto.filename}`) : null;
       return prev === targetSrc ? null : prev;
     });

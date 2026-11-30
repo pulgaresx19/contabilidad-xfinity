@@ -642,8 +642,8 @@ ${jobLines}
                 <span className="text-xs font-black text-white font-mono uppercase tracking-wider">
                   {selectedYear === 'ALL' ? 'Todo el Historial' : `Año ${selectedYear}`}
                 </span>
-                <span className="text-[10.5px] text-cyan-400 font-mono font-medium">
-                  • {yearWeeks.length} sem.
+                <span className="text-xs text-slate-300 font-mono font-medium">
+                  • {yearWeeks.length} {yearWeeks.length === 1 ? 'semana' : 'semanas'}
                 </span>
                 {selectedYear !== currentYear && (
                   <button

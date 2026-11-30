@@ -489,15 +489,18 @@ export default function LiveCameraModal({
       setToastMessage(`✓ Foto de "${category}" guardada`);
       setTimeout(() => setToastMessage(null), 2500);
 
-      // 7. Auto-avanzar al siguiente paso si está habilitado (no auto-avanzar si es Constancia No Realizado)
+      // 7. Auto-avanzar al siguiente paso pendiente inteligente si está habilitado
       setLocalTakenCategories((prev) => new Set([...prev, category]));
       if (autoAdvance && category !== 'Constancia No Realizado') {
-        const currentIdx = PHOTO_STEPS.findIndex((s) => s.id === category);
-        if (currentIdx !== -1 && currentIdx < PHOTO_STEPS.length - 1) {
-          const nextStepId = PHOTO_STEPS[currentIdx + 1].id;
-          setCategory(nextStepId);
-          if (onCategoryChange) onCategoryChange(nextStepId);
-        }
+        const currentPhotos = existingPhotos && existingPhotos.length > 0 ? existingPhotos : (order?.photos || []);
+        const allKnownPhotos = [
+          ...currentPhotos,
+          ...Array.from(localTakenCategories).map(cat => ({ category: cat })),
+          { category }
+        ];
+        const nextStepId = getNextPendingStep(allKnownPhotos, category);
+        setCategory(nextStepId);
+        if (onCategoryChange) onCategoryChange(nextStepId);
       }
     } catch (err) {
       console.error('Error al capturar evidencia:', err);
@@ -568,12 +571,15 @@ export default function LiveCameraModal({
 
       setLocalTakenCategories((prev) => new Set([...prev, category]));
       if (autoAdvance && category !== 'Constancia No Realizado') {
-        const currentIdx = PHOTO_STEPS.findIndex((s) => s.id === category);
-        if (currentIdx !== -1 && currentIdx < PHOTO_STEPS.length - 1) {
-          const nextStepId = PHOTO_STEPS[currentIdx + 1].id;
-          setCategory(nextStepId);
-          if (onCategoryChange) onCategoryChange(nextStepId);
-        }
+        const currentPhotos = existingPhotos && existingPhotos.length > 0 ? existingPhotos : (order?.photos || []);
+        const allKnownPhotos = [
+          ...currentPhotos,
+          ...Array.from(localTakenCategories).map(cat => ({ category: cat })),
+          { category }
+        ];
+        const nextStepId = getNextPendingStep(allKnownPhotos, category);
+        setCategory(nextStepId);
+        if (onCategoryChange) onCategoryChange(nextStepId);
       }
     } catch (err) {
       alert('Error procesando foto: ' + err.message);
