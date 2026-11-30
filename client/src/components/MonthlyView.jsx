@@ -720,7 +720,7 @@ ${weeksLines || '  (No hay semanas registradas)'}
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-400 font-medium truncate">
-                          {w.startDate} al {w.endDate} • {completedCount} de {totalJobs} hechos
+                          {w.startDate} al {w.endDate} • {completedCount} de {totalJobs} realizados
                         </p>
                       </div>
                     </div>

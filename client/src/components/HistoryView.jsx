@@ -868,7 +868,7 @@ ${jobLines}
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-400 font-medium truncate">
-                          {w.startDate} al {w.endDate} • {completedCount} de {w.totalJobs} hechos
+                          {w.startDate} al {w.endDate} • {completedCount} de {w.totalJobs} realizados
                         </p>
                       </div>
                     </div>
@@ -1092,17 +1092,6 @@ ${jobLines}
             </button>
             <button
               type="button"
-              onClick={() => setOrderStatusFilter('Pendiente')}
-              className={`py-1.5 rounded-xl transition font-black ${
-                orderStatusFilter === 'Pendiente'
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Pendientes ({yearOrders.filter(o => o.status === 'Pendiente').length})
-            </button>
-            <button
-              type="button"
               onClick={() => setOrderStatusFilter('Completado')}
               className={`py-1.5 rounded-xl transition font-black ${
                 orderStatusFilter === 'Completado'
@@ -1110,7 +1099,20 @@ ${jobLines}
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Hechos ({yearOrders.filter(o => o.status === 'Completado').length})
+              <span className="sm:hidden">Realiz. ({yearOrders.filter(o => o.status === 'Completado').length})</span>
+              <span className="hidden sm:inline">Realizados ({yearOrders.filter(o => o.status === 'Completado').length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOrderStatusFilter('Pendiente')}
+              className={`py-1.5 rounded-xl transition font-black ${
+                orderStatusFilter === 'Pendiente'
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <span className="sm:hidden">Pend. ({yearOrders.filter(o => o.status === 'Pendiente').length})</span>
+              <span className="hidden sm:inline">Pendientes ({yearOrders.filter(o => o.status === 'Pendiente').length})</span>
             </button>
             <button
               type="button"
@@ -1121,7 +1123,8 @@ ${jobLines}
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Cancelados ({yearOrders.filter(o => o.status === 'No Realizado').length})
+              <span className="sm:hidden">Canc. ({yearOrders.filter(o => o.status === 'No Realizado').length})</span>
+              <span className="hidden sm:inline">Cancelados ({yearOrders.filter(o => o.status === 'No Realizado').length})</span>
             </button>
           </div>
 

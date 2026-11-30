@@ -135,7 +135,7 @@ export default function DayFinancialModal({
             {/* Metraje Instalado */}
             <div className="p-2 rounded-xl bg-[#16202c] border border-white/10 flex flex-col">
               <span className="text-[9.5px] font-bold text-slate-300 uppercase tracking-wider truncate">
-                Metraje Hecho
+                Metraje Realizado
               </span>
               <span className="text-sm sm:text-base font-black font-mono text-white mt-0.5">
                 {completedFootage} <span className="text-[10px] font-normal text-slate-400">ft</span>
@@ -147,10 +147,24 @@ export default function DayFinancialModal({
           </div>
         </div>
 
-        {/* 3. Filtros Segmentados 4 Columnas: Realizados, Pendientes, Cancelados, Todos (Estilo Cierre Diario Cockpit) */}
+        {/* 3. Filtros Segmentados 4 Columnas: Todos, Realizados, Pendientes, Cancelados (Estilo Cockpit) */}
         <div className="px-3 sm:px-4 py-2 border-b border-white/10 bg-[#0f1722]/95 shrink-0">
           <div className="grid grid-cols-4 gap-1 bg-[#131b26] p-1 rounded-2xl border border-white/10 text-[10px] font-bold text-center shadow-md">
-            {/* 1. Realizados */}
+            {/* 1. Todos */}
+            <button
+              type="button"
+              onClick={() => setFilter('all')}
+              className={`py-1.5 px-0.5 rounded-xl transition font-black truncate cursor-pointer ${
+                filter === 'all'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
+                  : 'text-slate-400 hover:text-white border border-transparent'
+              }`}
+              title="Ver todos los trabajos"
+            >
+              Todos ({orders.length})
+            </button>
+
+            {/* 2. Realizados */}
             <button
               type="button"
               onClick={() => setFilter('completed')}
@@ -165,7 +179,7 @@ export default function DayFinancialModal({
               <span className="hidden sm:inline">Realizados ({completedOrders.length})</span>
             </button>
 
-            {/* 2. Pendientes */}
+            {/* 3. Pendientes */}
             <button
               type="button"
               onClick={() => setFilter('pending')}
@@ -180,7 +194,7 @@ export default function DayFinancialModal({
               <span className="hidden sm:inline">Pendientes ({pendingOrders.length})</span>
             </button>
 
-            {/* 3. Cancelados */}
+            {/* 4. Cancelados */}
             <button
               type="button"
               onClick={() => setFilter('cancelled')}
@@ -193,20 +207,6 @@ export default function DayFinancialModal({
             >
               <span className="sm:hidden">Canc. ({cancelledOrders.length})</span>
               <span className="hidden sm:inline">Cancelados ({cancelledOrders.length})</span>
-            </button>
-
-            {/* 4. Todos */}
-            <button
-              type="button"
-              onClick={() => setFilter('all')}
-              className={`py-1.5 px-0.5 rounded-xl transition font-black truncate cursor-pointer ${
-                filter === 'all'
-                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
-                  : 'text-slate-400 hover:text-white border border-transparent'
-              }`}
-              title="Ver todos los trabajos"
-            >
-              Todos ({orders.length})
             </button>
           </div>
         </div>

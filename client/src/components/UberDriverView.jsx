@@ -3202,17 +3202,6 @@ export default function UberDriverView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setStatusFilter('Pendiente')}
-                      className={`py-1.5 rounded-xl transition font-black cursor-pointer ${
-                        statusFilter === 'Pendiente'
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm'
-                          : 'text-slate-400 hover:text-white border border-transparent'
-                      }`}
-                    >
-                      Pend. ({dayPending.length})
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => setStatusFilter('Completado')}
                       className={`py-1.5 rounded-xl transition font-black cursor-pointer ${
                         statusFilter === 'Completado'
@@ -3220,7 +3209,20 @@ export default function UberDriverView({
                           : 'text-slate-400 hover:text-white border border-transparent'
                       }`}
                     >
-                      Hechos ({dayCompleted.length})
+                      <span className="sm:hidden">Realiz. ({dayCompleted.length})</span>
+                      <span className="hidden sm:inline">Realizados ({dayCompleted.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStatusFilter('Pendiente')}
+                      className={`py-1.5 rounded-xl transition font-black cursor-pointer ${
+                        statusFilter === 'Pendiente'
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      <span className="sm:hidden">Pend. ({dayPending.length})</span>
+                      <span className="hidden sm:inline">Pendientes ({dayPending.length})</span>
                     </button>
                     <button
                       type="button"
@@ -3231,7 +3233,8 @@ export default function UberDriverView({
                           : 'text-slate-400 hover:text-white border border-transparent'
                       }`}
                     >
-                      Canc. ({dayCancelled.length})
+                      <span className="sm:hidden">Canc. ({dayCancelled.length})</span>
+                      <span className="hidden sm:inline">Cancelados ({dayCancelled.length})</span>
                     </button>
                   </div>
 
@@ -3496,7 +3499,7 @@ export default function UberDriverView({
               </div>
               <div className="bg-[#16202c] p-2 rounded-xl border border-white/5">
                 <span className="text-[9px] uppercase tracking-wider text-slate-400 font-bold block">
-                  Hechos
+                  Realizados
                 </span>
                 <span className="text-sm font-black text-white font-mono">
                   {tempOrdersList.filter(o => o.status === 'Completado').length} / {tempOrdersList.length}
@@ -3555,16 +3558,16 @@ export default function UberDriverView({
             </div>
 
             {/* Status Filter Tabs - Segmented Grid 4 Columnas: Todos, Realizados, Pendientes, Cancelados */}
-            <div className="px-3 sm:px-4 py-2 border-b border-white/5 bg-[#101722] shrink-0">
-              <div className="grid grid-cols-4 gap-1 bg-[#121922] p-1 rounded-xl border border-white/5 text-[10px] font-bold text-center">
+            <div className="px-3 sm:px-4 py-2 border-b border-white/10 bg-[#0f1722]/95 shrink-0">
+              <div className="grid grid-cols-4 gap-1 bg-[#131b26] p-1 rounded-2xl border border-white/10 text-[10px] font-bold text-center shadow-md">
                 {/* 1. Todos */}
                 <button
                   type="button"
                   onClick={() => setOverlayStatusFilter('ALL')}
-                  className={`py-1.5 px-0.5 rounded-lg transition font-bold truncate cursor-pointer ${
+                  className={`py-1.5 px-0.5 rounded-xl transition font-black truncate cursor-pointer ${
                     overlayStatusFilter === 'ALL'
-                      ? 'bg-cyan-500 text-slate-950 font-black shadow-sm'
-                      : 'text-slate-400 hover:text-white hover:bg-white/5'
+                      ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
+                      : 'text-slate-400 hover:text-white border border-transparent'
                   }`}
                   title="Ver todos los trabajos"
                 >
@@ -3575,10 +3578,10 @@ export default function UberDriverView({
                 <button
                   type="button"
                   onClick={() => setOverlayStatusFilter('Completado')}
-                  className={`py-1.5 px-0.5 rounded-lg transition font-bold truncate cursor-pointer ${
+                  className={`py-1.5 px-0.5 rounded-xl transition font-black truncate cursor-pointer ${
                     overlayStatusFilter === 'Completado'
-                      ? 'bg-emerald-500 text-slate-950 font-black shadow-sm'
-                      : 'text-slate-400 hover:text-white hover:bg-white/5'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm'
+                      : 'text-slate-400 hover:text-white border border-transparent'
                   }`}
                   title="Ver trabajos realizados"
                 >
@@ -3590,10 +3593,10 @@ export default function UberDriverView({
                 <button
                   type="button"
                   onClick={() => setOverlayStatusFilter('Pendiente')}
-                  className={`py-1.5 px-0.5 rounded-lg transition font-bold truncate cursor-pointer ${
+                  className={`py-1.5 px-0.5 rounded-xl transition font-black truncate cursor-pointer ${
                     overlayStatusFilter === 'Pendiente'
-                      ? 'bg-amber-500 text-slate-950 font-black shadow-sm'
-                      : 'text-slate-400 hover:text-white hover:bg-white/5'
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm'
+                      : 'text-slate-400 hover:text-white border border-transparent'
                   }`}
                   title="Ver trabajos pendientes"
                 >
@@ -3605,10 +3608,10 @@ export default function UberDriverView({
                 <button
                   type="button"
                   onClick={() => setOverlayStatusFilter('No Realizado')}
-                  className={`py-1.5 px-0.5 rounded-lg transition font-bold truncate cursor-pointer ${
+                  className={`py-1.5 px-0.5 rounded-xl transition font-black truncate cursor-pointer ${
                     overlayStatusFilter === 'No Realizado'
-                      ? 'bg-rose-600 text-white font-black shadow-sm shadow-rose-500/30'
-                      : 'text-slate-400 hover:text-white hover:bg-white/5'
+                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-sm'
+                      : 'text-slate-400 hover:text-white border border-transparent'
                   }`}
                   title="Ver trabajos cancelados"
                 >

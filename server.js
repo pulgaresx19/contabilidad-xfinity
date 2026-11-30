@@ -348,8 +348,13 @@ function safeUnlinkInUploads(relPath) {
   try {
     const baseDir = path.resolve(uploadsDir);
     const resolved = path.resolve(baseDir, relPath);
-    if (!resolved.startsWith(baseDir + path.sep)) return;
-    if (fs.existsSync(resolved)) fs.unlinkSync(resolved);
+    if (resolved.startsWith(baseDir + path.sep) && fs.existsSync(resolved)) {
+      try { fs.unlinkSync(resolved); } catch (_) {}
+    }
+    const inSheets = path.resolve(baseDir, 'sheets', path.basename(relPath));
+    if (inSheets.startsWith(baseDir + path.sep) && fs.existsSync(inSheets)) {
+      try { fs.unlinkSync(inSheets); } catch (_) {}
+    }
   } catch (_) {}
 }
 
@@ -1200,6 +1205,50 @@ app.delete('/api/photos/:id', (req, res) => {
       safeUnlinkInUploads(photo.filename);
       db.prepare('DELETE FROM job_photos WHERE id = ?').run(req.params.id);
     }
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 7b. Get all daily photos (with joined work order information)
+app.get('/api/daily-photos', (req, res) => {
+  try {
+    const photos = db.prepare(`
+      SELECT 
+        p.id, 
+        p.work_order_id, 
+        p.filename, 
+        p.original_name, 
+        p.category, 
+        p.created_at,
+        o.job_id,
+        o.work_date,
+        o.address,
+        o.city,
+        o.status as order_status,
+        o.drop_footage,
+        o.cable_type,
+        o.bore_type,
+        o.rate_calculated,
+        o.cancel_reason,
+        o.phone
+      FROM job_photos p
+      LEFT JOIN work_orders o ON p.work_order_id = o.id
+      ORDER BY o.work_date DESC, p.id DESC
+    `).all();
+    res.json({ photos });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 7c. Delete photo by filename (for unlinked files or cleanup)
+app.delete('/api/photos/filename/:filename', (req, res) => {
+  try {
+    const filename = path.basename(req.params.filename);
+    safeUnlinkInUploads(filename);
+    db.prepare('DELETE FROM job_photos WHERE filename = ?').run(filename);
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -2436,6 +2485,31 @@ app.post('/api/dispatch-sheets/scan', (req, res, next) => {
 app.get('/api/dispatch-sheets', (req, res) => {
   try {
     const sheets = db.prepare('SELECT * FROM dispatch_sheets ORDER BY sheet_date DESC, id DESC').all();
+
+    // Include any physical sheet files in uploads/sheets that might not be in the database
+    const linkedFilenames = new Set(sheets.map(s => path.basename(s.filename || '')));
+    if (fs.existsSync(sheetsDir)) {
+      const files = fs.readdirSync(sheetsDir);
+      for (const file of files) {
+        if (!linkedFilenames.has(file) && !file.startsWith('.') && file !== 'sample_sheet.jpg') {
+          try {
+            const stats = fs.statSync(path.join(sheetsDir, file));
+            const fileDate = stats.mtime.toISOString().split('T')[0];
+            sheets.push({
+              id: null,
+              sheet_date: fileDate,
+              filename: `sheets/${file}`,
+              original_name: file,
+              extracted_text: '',
+              orders_count: 0,
+              created_at: stats.mtime.toISOString(),
+              photo_data: null
+            });
+          } catch (_) {}
+        }
+      }
+    }
+
     res.json(sheets);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -2445,11 +2519,23 @@ app.get('/api/dispatch-sheets', (req, res) => {
 // 14. Delete dispatch sheet
 app.delete('/api/dispatch-sheets/:id', (req, res) => {
   try {
-    const sheet = db.prepare('SELECT * FROM dispatch_sheets WHERE id = ?').get(req.params.id);
+    const idOrFilename = req.params.id;
+    let sheet = null;
+    if (!isNaN(Number(idOrFilename))) {
+      sheet = db.prepare('SELECT * FROM dispatch_sheets WHERE id = ?').get(idOrFilename);
+    }
+    if (!sheet) {
+      sheet = db.prepare('SELECT * FROM dispatch_sheets WHERE filename LIKE ? OR original_name LIKE ?').get(`%${idOrFilename}%`, `%${idOrFilename}%`);
+    }
+
     if (sheet) {
       safeUnlinkInUploads(sheet.filename);
-      db.prepare('DELETE FROM dispatch_sheets WHERE id = ?').run(req.params.id);
+      db.prepare('DELETE FROM dispatch_sheets WHERE id = ?').run(sheet.id);
+    } else {
+      safeUnlinkInUploads(idOrFilename);
+      safeUnlinkInUploads(path.join('sheets', idOrFilename));
     }
+
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: error.message });

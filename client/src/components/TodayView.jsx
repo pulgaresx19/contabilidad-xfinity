@@ -1,9 +1,9 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { 
   Camera, Check, CheckCheck, X, Phone, MessageSquare, MapPin, Share2, Clock, Copy,
   CheckCircle2, AlertCircle, Plus, Sparkles, AlertTriangle, Shield,
   SlidersHorizontal, Edit3, Minus, DollarSign, Calendar, ChevronLeft, ChevronRight, ChevronDown, Pencil, Info,
-  Image as ImageIcon, Map, List, Navigation, Trash2, ExternalLink, RotateCcw,
+  Image as ImageIcon, Images, Map, List, Navigation, Trash2, ExternalLink, RotateCcw,
   FileText, Ruler
 } from 'lucide-react';
 import AddJobModal from './AddJobModal';
@@ -12,6 +12,7 @@ import ShareReportModal from './ShareReportModal';
 import UberDriverView from './UberDriverView';
 import LiveCameraModal from './LiveCameraModal';
 import EmptyStateCard from './EmptyStateCard';
+import DailyPhotosModal from './DailyPhotosModal';
 import { stampPhotoWithWatermark } from '../utils/watermark';
 import { getLocalDateStr, normalizeDateStr, formatDateFriendly } from '../utils/dateUtils';
 import { buildNavigationUrl } from '../utils/mapboxGeocode';
@@ -124,22 +125,22 @@ export default function TodayView({
   const [savingAdjust, setSavingAdjust] = useState(false);
   const [showAdjustBreakdown, setShowAdjustBreakdown] = useState(false);
 
-  // Dispatch Sheet Photo State for the active day (solo lectura y zoom interactivo)
-  const [daySheetPhoto, setDaySheetPhoto] = useState(null);
-  const [selectedSheetModal, setSelectedSheetModal] = useState(null);
+  // Modal de Constancia de Trabajos (Hojas y fotos escaneadas con IA)
+  const [showDailyPhotosModal, setShowDailyPhotosModal] = useState(false);
+  const [dispatchSheetsCount, setDispatchSheetsCount] = useState(0);
+
+  const refreshSheetsCount = useCallback(() => {
+    fetch('/api/dispatch-sheets')
+      .then(r => r.ok ? r.json() : [])
+      .then(list => {
+        if (Array.isArray(list)) setDispatchSheetsCount(list.length);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
-    let isMounted = true;
-    fetch(`/api/dispatch-sheets/by-date/${encodeURIComponent(activeDate)}`)
-      .then(r => r.ok ? r.json() : null)
-      .then(sheet => {
-        if (isMounted) setDaySheetPhoto(sheet);
-      })
-      .catch(() => {
-        if (isMounted) setDaySheetPhoto(null);
-      });
-    return () => { isMounted = false; };
-  }, [activeDate, orders.length]);
+    refreshSheetsCount();
+  }, [refreshSheetsCount, orders.length]);
 
   // 1. FILTER ORDERS EXCLUSIVELY FOR THE ACTIVE DAY & SORT BY ROUTE_ORDER
   const dayOrders = useMemo(() => {
@@ -850,29 +851,9 @@ export default function TodayView({
             {/* Métricas de la Jornada de ese día */}
             <div className="flex items-center justify-between">
               <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider block">
-                    {isViewingToday ? 'Jornada de Hoy' : 'Producción del Día'}
-                  </span>
-                  {/* Micro-icono hoja de despacho del día (solo lectura con zoom interactivo) */}
-                  {daySheetPhoto ? (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedSheetModal(daySheetPhoto)}
-                      className="h-4.5 w-4.5 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/35 flex items-center justify-center transition active:scale-95 shadow-2xs cursor-pointer shrink-0"
-                      title="Ver hoja de despacho original del día (acercar / mover)"
-                    >
-                      <FileText className="h-2.5 w-2.5 stroke-[2.2]" />
-                    </button>
-                  ) : (
-                    <div
-                      className="h-4.5 w-4.5 rounded-md bg-slate-800/40 text-slate-600 border border-white/5 flex items-center justify-center shrink-0 cursor-default"
-                      title="Sin hoja de despacho escaneada para esta jornada"
-                    >
-                      <FileText className="h-2.5 w-2.5 stroke-[1.8] opacity-40" />
-                    </div>
-                  )}
-                </div>
+                <span className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider block">
+                  {isViewingToday ? 'Jornada de Hoy' : 'Producción del Día'}
+                </span>
                 <h2 className="text-3xl font-black text-white font-mono mt-0.5 drop-shadow-[0_0_10px_rgba(52,211,153,0.3)]">
                   ${dayEarnings.toFixed(2)}
                 </h2>
@@ -884,7 +865,7 @@ export default function TodayView({
               <div className="text-right">
                 <span className="text-[10px] text-slate-400 block font-semibold">Progreso del Día</span>
                 <span className="text-xs font-bold text-slate-200 block">
-                  <strong className="text-emerald-400 text-sm font-black">{dayCompleted.length}</strong> de {dayOrders.length} hechos
+                  <strong className="text-emerald-400 text-sm font-black">{dayCompleted.length}</strong> de {dayOrders.length} realizados
                 </span>
                 {dayPending.length > 0 && (
                   <span className="text-[10px] text-amber-400 block font-bold mt-0.5">
@@ -902,7 +883,38 @@ export default function TodayView({
               />
             </div>
 
-            {/* Botones de Acción: Escanear Foto & Añadir Trabajo */}
+            {/* BOTÓN CONSTANCIA GENERAL DE TRABAJOS (HOJAS ESCANEADAS CON IA) - UBICADO ARRIBA */}
+            <button
+              type="button"
+              onClick={() => setShowDailyPhotosModal(true)}
+              className="w-full bg-[#131b26] hover:bg-[#182332] border border-white/10 hover:border-cyan-500/35 rounded-2xl p-3 shadow-md flex items-center justify-between transition cursor-pointer select-none group active:scale-[0.99]"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 flex items-center justify-center shrink-0 shadow-xs group-hover:bg-cyan-500/25 transition">
+                  <FileText className="w-4 h-4 stroke-[2.2]" />
+                </div>
+                <div className="text-left">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-black text-white group-hover:text-cyan-400 transition">
+                      Constancia de Trabajos
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-cyan-400 bg-cyan-500/10 px-1.5 py-0.2 rounded-md border border-cyan-500/20">
+                      {dispatchSheetsCount}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-400">
+                    Historial de fotos de trabajos escaneados con IA
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 text-slate-400 group-hover:text-cyan-400 transition">
+                <span className="text-[11px] font-bold">Ver</span>
+                <ChevronRight className="h-4 w-4" />
+              </div>
+            </button>
+
+            {/* Botones de Acción: Escanear Foto & Añadir Trabajo - UBICADOS ABAJO */}
             <div className="grid grid-cols-2 gap-2 pt-0.5">
               <button
                 onClick={onOpenScan}
@@ -931,22 +943,25 @@ export default function TodayView({
           Todos ({dayOrders.length})
         </button>
         <button
-          onClick={() => setStatusFilter('Pendiente')}
-          className={`py-1.5 rounded-xl transition ${statusFilter === 'Pendiente' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm font-black' : 'text-slate-400 hover:text-white'}`}
-        >
-          Pendientes ({dayPending.length})
-        </button>
-        <button
           onClick={() => setStatusFilter('Completado')}
           className={`py-1.5 rounded-xl transition ${statusFilter === 'Completado' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm font-black' : 'text-slate-400 hover:text-white'}`}
         >
-          Hechos ({dayCompleted.length})
+          <span className="sm:hidden">Realiz. ({dayCompleted.length})</span>
+          <span className="hidden sm:inline">Realizados ({dayCompleted.length})</span>
+        </button>
+        <button
+          onClick={() => setStatusFilter('Pendiente')}
+          className={`py-1.5 rounded-xl transition ${statusFilter === 'Pendiente' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm font-black' : 'text-slate-400 hover:text-white'}`}
+        >
+          <span className="sm:hidden">Pend. ({dayPending.length})</span>
+          <span className="hidden sm:inline">Pendientes ({dayPending.length})</span>
         </button>
         <button
           onClick={() => setStatusFilter('No Realizado')}
           className={`py-1.5 rounded-xl transition cursor-pointer ${statusFilter === 'No Realizado' ? 'bg-rose-600 text-white shadow-sm shadow-rose-500/30 font-black' : 'text-slate-400 hover:text-white'}`}
         >
-          Cancelados ({dayCancelled.length})
+          <span className="sm:hidden">Canc. ({dayCancelled.length})</span>
+          <span className="hidden sm:inline">Cancelados ({dayCancelled.length})</span>
         </button>
       </div>
 
@@ -2386,23 +2401,13 @@ export default function TodayView({
         </div>
       )}
 
-      {/* MODAL FULLSCREEN: HOJA DE DESPACHO DEL DÍA (CON ZOOM INTERACTIVO Y DESPLAZAMIENTO) */}
-      {selectedSheetModal && (
-        <ZoomableImageViewer
-          src={selectedSheetModal.photo_data || (selectedSheetModal.filename?.startsWith('/') ? selectedSheetModal.filename : `/uploads/${selectedSheetModal.filename}`)}
-          alt="Hoja de Despacho del Día"
-          title={`Hoja de Despacho • ${formatDateFriendly(activeDate)}`}
-          onClose={() => setSelectedSheetModal(null)}
-          extraFooterActions={
-            <button
-              type="button"
-              onClick={() => setSelectedSheetModal(null)}
-              className="px-6 py-2 bg-[#16202c] hover:bg-[#1e2b3b] text-white border border-white/15 rounded-xl text-xs font-bold transition shadow-xl active:scale-95 cursor-pointer flex items-center gap-1.5"
-            >
-              <X className="h-3.5 w-3.5" />
-              <span>Cerrar</span>
-            </button>
-          }
+
+      {/* MODAL: CONSTANCIA DE TRABAJOS (FOTOS ESCANEADAS CON IA) */}
+      {showDailyPhotosModal && (
+        <DailyPhotosModal
+          isOpen={showDailyPhotosModal}
+          onClose={() => setShowDailyPhotosModal(false)}
+          onSheetDeleted={refreshSheetsCount}
         />
       )}
     </div>
