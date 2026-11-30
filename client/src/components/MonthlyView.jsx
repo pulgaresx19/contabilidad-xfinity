@@ -679,7 +679,7 @@ ${weeksLines || '  (No hay semanas registradas)'}
               description="Las semanas correspondientes a este mes se agruparán automáticamente cuando tengas órdenes registradas."
             />
           ) : (
-            weeks.map((w) => {
+            weeks.map((w, idx) => {
               const completedCount = w.completedCount !== undefined 
                 ? w.completedCount 
                 : (w.orders || []).filter(o => o.status === 'Completado').length;
@@ -699,19 +699,33 @@ ${weeksLines || '  (No hay semanas registradas)'}
                   }`}
                 >
                   {/* Fila Superior */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-black text-white font-mono group-hover:text-cyan-400 transition">
-                          Semana {w.displayLabel || w.key}
-                        </span>
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      {/* Medallón Círculo con Número de Semana */}
+                      <span
+                        className={`w-6 h-6 rounded-full font-black text-xs flex items-center justify-center font-mono shrink-0 shadow-sm ${
+                          w.isPaid
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-emerald-500/10'
+                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-amber-500/10'
+                        }`}
+                        title={`Semana #${idx + 1}`}
+                      >
+                        {idx + 1}
+                      </span>
+
+                      <div className="space-y-0.5 min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-black text-white font-mono group-hover:text-cyan-400 transition truncate">
+                            Semana {w.displayLabel || w.key}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 font-medium truncate">
+                          {w.startDate} al {w.endDate} • {completedCount} de {totalJobs} hechos
+                        </p>
                       </div>
-                      <p className="text-[11px] text-slate-400 font-medium">
-                        {w.startDate} al {w.endDate} • {completedCount} de {totalJobs} hechos
-                      </p>
                     </div>
 
-                    <div className="text-right">
+                    <div className="text-right shrink-0">
                       <span className={`text-base sm:text-lg font-black font-mono block ${
                         w.isPaid ? 'text-emerald-400 drop-shadow-[0_0_8px_rgba(52,211,153,0.35)]' : 'text-amber-400 drop-shadow-[0_0_8px_rgba(251,191,36,0.25)]'
                       }`}>

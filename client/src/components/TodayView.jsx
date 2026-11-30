@@ -1206,10 +1206,10 @@ export default function TodayView({
                                 e.stopPropagation();
                                 openShareModal(order);
                               }}
-                              className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-xs cursor-pointer hover:bg-rose-500/30 transition active:scale-95 shrink-0"
+                              className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center justify-center min-w-[96px] gap-1.5 bg-slate-800/80 text-rose-300/80 border border-rose-500/30 shadow-xs cursor-pointer hover:bg-slate-800 transition active:scale-95 shrink-0"
                               title={`No Realizado: Reportado por WhatsApp${order.whatsapp_shared_at ? ` (${order.whatsapp_shared_at.slice(11, 16)})` : ''}. Toca para abrir.`}
                             >
-                              <CheckCheck className="h-3.5 w-3.5 stroke-[2.5] text-rose-400" />
+                              <CheckCheck className="h-3.5 w-3.5 stroke-[2.5] text-emerald-400" />
                               <span>Reportado</span>
                             </button>
                           ) : (
@@ -1219,11 +1219,11 @@ export default function TodayView({
                                 e.stopPropagation();
                                 openShareModal(order);
                               }}
-                              className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 bg-rose-500/25 text-rose-300 border border-rose-500/60 shadow-md shadow-rose-500/30 animate-pulse cursor-pointer hover:bg-rose-500/35 transition shrink-0 active:scale-95"
-                              title="No Realizado: Compartir - Toca para enviar constancia por WhatsApp"
+                              className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center justify-center min-w-[96px] gap-1.5 bg-rose-500/25 text-rose-300 border border-rose-500/60 shadow-md shadow-rose-500/30 animate-pulse cursor-pointer hover:bg-rose-500/35 transition shrink-0 active:scale-95"
+                              title="No Realizado: Reportar - Toca para enviar constancia por WhatsApp"
                             >
                               <Share2 className="h-3.5 w-3.5 stroke-[2.2] text-rose-300" />
-                              <span>Compartir</span>
+                              <span>Reportar</span>
                             </button>
                           )
                         ) : isPending ? (
@@ -1233,7 +1233,7 @@ export default function TodayView({
                               e.stopPropagation();
                               onOpenPhotos(order);
                             }}
-                            className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 bg-amber-500/15 text-amber-300 border border-amber-500/35 shadow-xs cursor-pointer hover:bg-amber-500/25 transition active:scale-95 shrink-0"
+                            className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center justify-center min-w-[96px] gap-1.5 bg-amber-500/15 text-amber-300 border border-amber-500/35 shadow-xs cursor-pointer hover:bg-amber-500/25 transition active:scale-95 shrink-0"
                             title="Estado: Pendiente - Toca para abrir evidencias de trabajo"
                           >
                             <Clock className="h-3.5 w-3.5 stroke-[2.5] text-amber-400" />
@@ -1246,10 +1246,10 @@ export default function TodayView({
                               e.stopPropagation();
                               openShareModal(order);
                             }}
-                            className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 bg-cyan-500/20 text-cyan-300 border border-cyan-400/40 shadow-xs cursor-pointer hover:bg-cyan-500/30 transition active:scale-95 shrink-0"
+                            className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center justify-center min-w-[96px] gap-1.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-xs cursor-pointer hover:bg-emerald-500/30 transition active:scale-95 shrink-0"
                             title="Estado: Reportado y confirmado exitosamente. Toca para ver reporte."
                           >
-                            <CheckCheck className="h-3.5 w-3.5 stroke-[2.5] text-cyan-400" />
+                            <CheckCheck className="h-3.5 w-3.5 stroke-[2.5] text-emerald-400" />
                             <span>Reportado</span>
                           </button>
                         ) : isCompleted ? (
@@ -1259,11 +1259,11 @@ export default function TodayView({
                               e.stopPropagation();
                               openShareModal(order);
                             }}
-                            className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 bg-cyan-500/25 text-cyan-300 border border-cyan-400 shadow-md shadow-cyan-500/30 animate-pulse cursor-pointer hover:bg-cyan-500/35 transition shrink-0 active:scale-95"
-                            title="Estado: Compartir - Toca para compartir reporte por WhatsApp"
+                            className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center justify-center min-w-[96px] gap-1.5 bg-cyan-500/25 text-cyan-300 border border-cyan-400 shadow-md shadow-cyan-500/30 animate-pulse cursor-pointer hover:bg-cyan-500/35 transition shrink-0 active:scale-95"
+                            title="Estado: Reportar - Toca para enviar reporte por WhatsApp"
                           >
                             <Share2 className="h-3.5 w-3.5 stroke-[2.2] text-cyan-300" />
-                            <span>Compartir</span>
+                            <span>Reportar</span>
                           </button>
                         ) : null}
                       </div>
@@ -1406,7 +1406,7 @@ export default function TodayView({
                               }}
                               className={`p-1.5 rounded-full transition active:scale-90 ${
                                 isShared
-                                  ? 'text-cyan-400 bg-cyan-500/20 border border-cyan-500/40 shadow-xs cursor-pointer'
+                                  ? 'text-emerald-400 bg-emerald-500/20 border border-emerald-500/40 shadow-xs cursor-pointer'
                                   : 'text-slate-500/30 border border-transparent cursor-default'
                               }`}
                               title={

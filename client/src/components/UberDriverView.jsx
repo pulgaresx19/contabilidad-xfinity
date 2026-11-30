@@ -2858,54 +2858,54 @@ export default function UberDriverView({
 
             {/* ROW 4: BOTTOM CONTROL BAR (NO REALIZADO | $SALDO EN MEDIO | 3 BOTONES MILESTONES) */}
             <div className="flex items-center justify-between gap-2 pt-1 pb-0.5">
-              {/* 1. Left: Estado del Trabajo Uniforme (Pendiente / Compartir / Reportado) */}
+              {/* 1. Left: Estado del Trabajo Uniforme (Pendiente / Reportar / Reportado) */}
               {isSelectedCancelled ? (
                 isSelectedShared ? (
                   <button
                     type="button"
                     onClick={() => onOpenShareModal(selectedOrder)}
-                    className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-xs cursor-pointer hover:bg-rose-500/30 transition shrink-0 active:scale-95"
+                    className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center justify-center min-w-[96px] gap-1.5 bg-slate-800/80 text-rose-300/80 border border-rose-500/30 shadow-xs cursor-pointer hover:bg-slate-800 transition shrink-0 active:scale-95"
                     title={`No Realizado: Reportado por WhatsApp${selectedOrder.whatsapp_shared_at ? ` (${selectedOrder.whatsapp_shared_at.slice(11, 16)})` : ''}. Toca para abrir.`}
                   >
-                    <CheckCheck className="h-3.5 w-3.5 stroke-[2.5] text-rose-400" />
+                    <CheckCheck className="h-3.5 w-3.5 stroke-[2.5] text-emerald-400" />
                     <span>Reportado</span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={() => onOpenShareModal(selectedOrder)}
-                    className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 bg-rose-500/25 text-rose-300 border border-rose-500/60 shadow-md shadow-rose-500/30 animate-pulse cursor-pointer hover:bg-rose-500/35 transition shrink-0 active:scale-95"
-                    title="No Realizado: Compartir - Toca para enviar constancia por WhatsApp"
+                    className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center justify-center min-w-[96px] gap-1.5 bg-rose-500/25 text-rose-300 border border-rose-500/60 shadow-md shadow-rose-500/30 animate-pulse cursor-pointer hover:bg-rose-500/35 transition shrink-0 active:scale-95"
+                    title="No Realizado: Reportar - Toca para enviar constancia por WhatsApp"
                   >
                     <Share2 className="h-3.5 w-3.5 stroke-[2.2] text-rose-300" />
-                    <span>Compartir</span>
+                    <span>Reportar</span>
                   </button>
                 )
               ) : isSelectedCompleted && isSelectedShared ? (
                 <button
                   type="button"
                   onClick={() => onOpenShareModal(selectedOrder)}
-                  className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 bg-cyan-500/20 text-cyan-300 border border-cyan-400/40 shadow-xs cursor-pointer hover:bg-cyan-500/30 transition shrink-0 active:scale-95"
+                  className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center justify-center min-w-[96px] gap-1.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-xs cursor-pointer hover:bg-emerald-500/30 transition shrink-0 active:scale-95"
                   title="Estado: Reportado y confirmado exitosamente. Toca para ver reporte."
                 >
-                  <CheckCheck className="h-3.5 w-3.5 stroke-[2.5] text-cyan-400" />
+                  <CheckCheck className="h-3.5 w-3.5 stroke-[2.5] text-emerald-400" />
                   <span>Reportado</span>
                 </button>
               ) : isSelectedCompleted ? (
                 <button
                   type="button"
                   onClick={() => onOpenShareModal(selectedOrder)}
-                  className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 bg-cyan-500/25 text-cyan-300 border border-cyan-400 shadow-md shadow-cyan-500/30 animate-pulse cursor-pointer hover:bg-cyan-500/35 transition shrink-0 active:scale-95"
-                  title="Estado: Compartir - Toca para compartir reporte"
+                  className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center justify-center min-w-[96px] gap-1.5 bg-cyan-500/25 text-cyan-300 border border-cyan-400 shadow-md shadow-cyan-500/30 animate-pulse cursor-pointer hover:bg-cyan-500/35 transition shrink-0 active:scale-95"
+                  title="Estado: Reportar - Toca para enviar reporte por WhatsApp"
                 >
                   <Share2 className="h-3.5 w-3.5 stroke-[2.2] text-cyan-300" />
-                  <span>Compartir</span>
+                  <span>Reportar</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => onOpenPhotos(selectedOrder)}
-                  className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 bg-amber-500/15 text-amber-300 border border-amber-500/35 shadow-xs cursor-pointer hover:bg-amber-500/25 transition shrink-0 active:scale-95"
+                  className="px-3 py-1.5 rounded-full text-xs font-bold flex items-center justify-center min-w-[96px] gap-1.5 bg-amber-500/15 text-amber-300 border border-amber-500/35 shadow-xs cursor-pointer hover:bg-amber-500/25 transition shrink-0 active:scale-95"
                   title="Estado: Pendiente - Toca para abrir fotos y comenzar"
                 >
                   <Clock className="h-3.5 w-3.5 stroke-[2.5] text-amber-400" />
@@ -3063,7 +3063,7 @@ export default function UberDriverView({
                     }}
                     className={`p-1.5 rounded-full transition active:scale-90 ${
                       isSelectedCompleted && isSelectedShared
-                        ? 'text-cyan-400 bg-cyan-500/20 border border-cyan-500/40 shadow-xs cursor-pointer'
+                        ? 'text-emerald-400 bg-emerald-500/20 border border-emerald-500/40 shadow-xs cursor-pointer'
                         : 'text-slate-500/30 border border-transparent cursor-default'
                     }`}
                     title={
@@ -3475,8 +3475,8 @@ export default function UberDriverView({
                   ${tempOrdersList.reduce((sum, o) => sum + (parseFloat(o.rate_calculated) || 0), 0).toFixed(0)}
                 </span>
               </div>
-              <div className="bg-[#16202c] p-2 rounded-xl border border-sky-500/25">
-                <span className="text-[9px] uppercase tracking-wider text-sky-400 font-bold block">
+              <div className="bg-[#16202c] p-2 rounded-xl border border-white/5">
+                <span className="text-[9px] uppercase tracking-wider text-slate-400 font-bold block">
                   Travesía Total
                 </span>
                 <span className="text-xs sm:text-[13px] font-black text-sky-300 font-mono truncate block">

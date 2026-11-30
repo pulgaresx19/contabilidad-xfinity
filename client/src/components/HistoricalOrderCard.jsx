@@ -54,7 +54,7 @@ export default function HistoricalOrderCard({
               ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
               : 'bg-amber-500/20 text-amber-400 border border-amber-500/40'
           }`}>
-            {isCompleted ? '✓' : isCancelled ? '✕' : (idx + 1)}
+            {idx + 1}
           </span>
 
           <span className="text-sm font-black text-cyan-400 font-mono tracking-wide shrink-0">

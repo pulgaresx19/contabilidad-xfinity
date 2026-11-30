@@ -261,22 +261,13 @@ export default function DayFinancialModal({
                             : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                         }`}
                       >
-                        {isCompleted ? '✓' : ord.route_order || idx + 1}
+                        {ord.route_order || idx + 1}
                       </div>
 
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[10px] font-mono text-cyan-300 font-semibold">
+                        <div className="text-[10px] font-mono leading-tight">
+                          <span className="text-cyan-300 font-semibold">
                             #{ord.job_id}
-                          </span>
-                          <span className={`text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-md ${
-                            isCompleted
-                              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                              : isCancelled
-                              ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
-                              : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                          }`}>
-                            {ord.status}
                           </span>
                         </div>
 
@@ -289,7 +280,7 @@ export default function DayFinancialModal({
                       </div>
                     </div>
 
-                    {/* Tarifa de la Orden */}
+                    {/* Tarifa de la Orden y Estatus Unificado */}
                     <div className="text-right shrink-0">
                       <div
                         className={`text-sm sm:text-base font-black font-mono ${
@@ -302,9 +293,17 @@ export default function DayFinancialModal({
                       >
                         ${formatMoney(rate)}
                       </div>
-                      <div className="text-[9px] text-slate-400 font-medium mt-0.5">
-                        {isCompleted ? 'Realizado' : isCancelled ? 'No Cobrado' : 'Estimado'}
-                      </div>
+                      <span
+                        className={`text-[9px] font-bold uppercase block mt-0.5 ${
+                          isCompleted
+                            ? 'text-emerald-400'
+                            : isCancelled
+                            ? 'text-rose-400'
+                            : 'text-amber-400'
+                        }`}
+                      >
+                        {ord.status}
+                      </span>
                     </div>
                   </div>
 
@@ -332,8 +331,8 @@ export default function DayFinancialModal({
                       {isCompleted && (
                         <>
                           {isShared ? (
-                            <span className="inline-flex items-center gap-1 text-[9px] text-emerald-400 font-bold bg-emerald-500/10 px-2 py-0.5 rounded-lg border border-emerald-500/25">
-                              <CheckCheck className="h-3 w-3" />
+                            <span className="inline-flex items-center justify-center gap-1 text-[9px] text-emerald-400 font-bold bg-emerald-500/10 px-2 py-0.5 rounded-lg border border-emerald-500/25 min-w-[76px]">
+                              <CheckCheck className="h-3 w-3 shrink-0" />
                               <span>Reportado</span>
                             </span>
                           ) : (
@@ -342,11 +341,11 @@ export default function DayFinancialModal({
                               onClick={() => {
                                 if (onOpenShareModal) onOpenShareModal(ord);
                               }}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-400/40 text-[9px] font-bold transition active:scale-95 cursor-pointer"
+                              className="inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-400/40 text-[9px] font-bold transition active:scale-95 cursor-pointer min-w-[76px]"
                               title="Compartir reporte por WhatsApp"
                             >
-                              <Share2 className="h-3 w-3" />
-                              <span>Enviar Reporte</span>
+                              <Share2 className="h-3 w-3 shrink-0" />
+                              <span>Reportar</span>
                             </button>
                           )}
                         </>
