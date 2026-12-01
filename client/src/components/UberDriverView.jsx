@@ -10,13 +10,14 @@ import {
   ExternalLink, Check, Sun, Moon, Globe,
   Route, MoveUp, MoveDown, CheckCheck, Zap, Maximize2, GripVertical, ArrowUpDown
 } from 'lucide-react';
-import { formatDateFriendly, normalizeDateStr, formatRouteDuration } from '../utils/dateUtils';
+import { formatDateFriendly, normalizeDateStr, formatRouteDuration, getLocalDateStr } from '../utils/dateUtils';
 import { geocodeAddressWithMapbox, detectOrderState, buildNavigationUrl, MAPBOX_TOKEN } from '../utils/mapboxGeocode';
 import { getCustomerSmsUrl, formatPhoneDisplay } from '../utils/smsUtils';
 import { getOrderRemark, getOrderFieldBadges, getBoreInfo, formatCableType } from '../utils/remarkUtils';
 import { useTheme } from '../context/ThemeContext';
 import EmptyStateCard from './EmptyStateCard';
 import DayFinancialModal from './DayFinancialModal';
+import { getWorkday, startWorkday, closeWorkday, calculateMinutesBetween, formatWorkdayHours } from '../services/workdayService';
 import {
   DEFAULT_LNG_LAT,
   getEstimatedDrivingMiles,
@@ -166,6 +167,67 @@ export default function UberDriverView({
   const userHasPannedMapRef = useRef(false);
   const framedOrderIdRef = useRef(null);
   const [showFinancialModal, setShowFinancialModal] = useState(false);
+
+  // Fiscal Workday & Mileage Tracking State (Pasos 1 y 2)
+  const [isMileageEnabled, setIsMileageEnabled] = useState(false);
+  const [workday, setWorkday] = useState(null);
+  const [showStartWorkdayPrompt, setShowStartWorkdayPrompt] = useState(false);
+  const [pendingNavOrder, setPendingNavOrder] = useState(null);
+  const [workdayToast, setWorkdayToast] = useState(null);
+  const [isClosingWorkday, setIsClosingWorkday] = useState(false);
+  const autoClosingRef = useRef(false);
+
+  // Load Mileage Tracking setting and Workday for activeDate
+  useEffect(() => {
+    let isSubscribed = true;
+    autoClosingRef.current = false;
+
+    try {
+      const cached = localStorage.getItem('xfinity_cached_settings');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (isSubscribed) {
+          setIsMileageEnabled(parsed.mileage_tracking_enabled === '1' || parsed.mileage_tracking_enabled === true);
+        }
+      }
+    } catch (_) {}
+
+    fetch('/api/settings')
+      .then(r => r.ok ? r.json() : null)
+      .then(data => {
+        if (!isSubscribed || !data) return;
+        setIsMileageEnabled(data.mileage_tracking_enabled === '1' || data.mileage_tracking_enabled === true);
+      })
+      .catch(() => {});
+
+    getWorkday(activeDate)
+      .then(data => {
+        if (!isSubscribed) return;
+        setWorkday(data || { date: activeDate, status: 'none' });
+      })
+      .catch(() => {});
+
+    return () => {
+      isSubscribed = false;
+    };
+  }, [activeDate]);
+
+  // Escuchar cambios inmediatos de Ajustes (ej. activar/desactivar Control Fiscal sin recargar)
+  useEffect(() => {
+    const handleSettingsUpdated = (e) => {
+      const detail = e?.detail;
+      if (detail && detail.mileage_tracking_enabled !== undefined) {
+        setIsMileageEnabled(detail.mileage_tracking_enabled === '1' || detail.mileage_tracking_enabled === true);
+      } else {
+        try {
+          const cached = JSON.parse(localStorage.getItem('xfinity_cached_settings') || '{}');
+          setIsMileageEnabled(cached.mileage_tracking_enabled === '1' || cached.mileage_tracking_enabled === true);
+        } catch (_) {}
+      }
+    };
+    window.addEventListener('xfinity-settings-updated', handleSettingsUpdated);
+    return () => window.removeEventListener('xfinity-settings-updated', handleSettingsUpdated);
+  }, []);
 
   // Reset free exploration, filters, and framed order when activeDate changes or orders reload
   useEffect(() => {
@@ -2371,6 +2433,201 @@ export default function UberDriverView({
     return buildNavigationUrl(order, 'google');
   };
 
+  // --- FISCAL WORKDAY & MILEAGE HANDLERS (IRS / 1099) ---
+  const handleTriggerNavigation = (order) => {
+    if (!order) return;
+    const isToday = activeDate === getLocalDateStr();
+    const hasStartedWorkday = Boolean(
+      workday && workday.start_time && (workday.status === 'in_progress' || workday.status === 'completed')
+    );
+
+    // Si el control fiscal está desactivado, si no es el día de hoy, o si la jornada ya fue iniciada: abrir mapa directo
+    if (!isMileageEnabled || !isToday || hasStartedWorkday) {
+      window.open(getNavUrl(order), '_blank', 'noreferrer');
+      return;
+    }
+    // Si está habilitado hoy y aún no se inicia la jornada: mostrar micro-confirmación
+    setPendingNavOrder(order);
+    setShowStartWorkdayPrompt(true);
+  };
+
+  const handleViewOnlyMap = () => {
+    if (pendingNavOrder) {
+      window.open(getNavUrl(pendingNavOrder), '_blank', 'noreferrer');
+    }
+    setShowStartWorkdayPrompt(false);
+    setPendingNavOrder(null);
+  };
+
+  const handleStartWorkdayConfirmed = async () => {
+    const target = pendingNavOrder || selectedOrder || activeOrders[0];
+    const startLat = (userLocation && userLocation.lat) ? userLocation.lat : (target?.latitude || DEFAULT_LNG_LAT[1]);
+    const startLng = (userLocation && userLocation.lng) ? userLocation.lng : (target?.longitude || DEFAULT_LNG_LAT[0]);
+    const startAddress = (userLocation && userLocation.lat) ? 'Punto de Salida (GPS)' : (target?.address || 'Ubicación de salida');
+    const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+
+    try {
+      const res = await startWorkday({
+        date: activeDate,
+        startTime: nowTime,
+        latitude: startLat,
+        longitude: startLng,
+        address: startAddress
+      });
+      if (res) {
+        setWorkday(res);
+        setWorkdayToast({
+          message: `🚀 Jornada iniciada (${nowTime}). Punto A guardado para cálculo de regreso.`,
+          type: 'success'
+        });
+        setTimeout(() => setWorkdayToast(null), 4500);
+      }
+    } catch (err) {
+      console.error('Error al iniciar jornada:', err);
+    }
+
+    if (target) {
+      window.open(getNavUrl(target), '_blank', 'noreferrer');
+    }
+    setShowStartWorkdayPrompt(false);
+    setPendingNavOrder(null);
+  };
+
+  const handleExecuteCloseWorkday = async ({ manual = false } = {}) => {
+    // Solo cerrar si la jornada realmente inició (tiene start_time); nunca cerrar días que solo tuvieron viajes extra
+    if (!workday || workday.status !== 'in_progress' || !workday.start_time) return;
+    setIsClosingWorkday(true);
+
+    const completedStops = activeOrders.filter(o => o.status === 'Completado');
+    const lastCompleted = completedStops.length > 0 ? completedStops[completedStops.length - 1] : (selectedOrder || activeOrders[activeOrders.length - 1]);
+
+    const endLat = (userLocation && userLocation.lat) ? userLocation.lat : (lastCompleted?.latitude || null);
+    const endLng = (userLocation && userLocation.lng) ? userLocation.lng : (lastCompleted?.longitude || null);
+    const endAddress = lastCompleted?.address || (userLocation ? 'Ubicación GPS actual' : 'Última parada');
+
+    const startLat = workday.start_latitude || null;
+    const startLng = workday.start_longitude || null;
+
+    let returnMiles = 0;
+    let returnMinutes = 0;
+
+    if (startLat && startLng && endLat && endLng) {
+      try {
+        const dirUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${endLng},${endLat};${startLng},${startLat}?overview=false&access_token=${MAPBOX_ACCESS_TOKEN}`;
+        const res = await fetch(dirUrl);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.routes && data.routes[0]) {
+            returnMiles = Number((data.routes[0].distance * 0.000621371).toFixed(1));
+            returnMinutes = Math.round(data.routes[0].duration / 60);
+          }
+        }
+      } catch (err) {
+        console.warn('Error calculando retorno Mapbox, usando estimación:', err);
+      }
+
+      if (returnMiles === 0) {
+        returnMiles = Number((getEstimatedDrivingMiles(endLat, endLng, startLat, startLng) || 0).toFixed(1));
+        returnMinutes = Math.round(returnMiles * 2.2);
+      }
+    }
+
+    // Calcular millas conducidas reales: prioridad a la travesía Mapbox calculada, o tramo Punto A -> paradas completadas
+    let driveMiles = Number((travesiaSummary?.totalMiles || 0).toFixed(1));
+    if (driveMiles === 0) {
+      const geoCompleted = completedStops.filter(o => o.latitude && o.longitude);
+      if (geoCompleted.length > 0) {
+        let acc = 0;
+        if (startLat && startLng) {
+          acc += getEstimatedDrivingMiles(startLat, startLng, geoCompleted[0].latitude, geoCompleted[0].longitude) || 0;
+        }
+        for (let i = 0; i < geoCompleted.length - 1; i++) {
+          acc += getEstimatedDrivingMiles(
+            geoCompleted[i].latitude,
+            geoCompleted[i].longitude,
+            geoCompleted[i + 1].latitude,
+            geoCompleted[i + 1].longitude
+          ) || 0;
+        }
+        driveMiles = Number(acc.toFixed(1));
+      } else {
+        driveMiles = Number((computedTravesia?.totalMiles || 0).toFixed(1));
+      }
+    }
+
+    const routeTotalMiles = Number((driveMiles + returnMiles).toFixed(1));
+    const nowEndTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+    const elapsedMinutes = calculateMinutesBetween(workday.start_time, nowEndTime);
+    const totalMinutes = elapsedMinutes + returnMinutes;
+
+    try {
+      const closed = await closeWorkday({
+        date: activeDate,
+        endTime: nowEndTime,
+        endLatitude: endLat,
+        endLongitude: endLng,
+        endAddress,
+        returnMiles,
+        returnMinutes,
+        driveMiles,
+        totalMiles: routeTotalMiles,
+        totalMinutes
+      });
+
+      if (closed) {
+        setWorkday(closed);
+        const reportedTotal = Number(closed.total_miles ?? routeTotalMiles).toFixed(1);
+        setWorkdayToast({
+          message: `🎉 ¡Jornada completada! Retorno a Punto A: +${returnMiles} mi (${returnMinutes} min). Total día: ${reportedTotal} mi.`,
+          type: 'success'
+        });
+        setTimeout(() => setWorkdayToast(null), 6000);
+      }
+    } catch (err) {
+      console.error('Error cerrando jornada:', err);
+    } finally {
+      setIsClosingWorkday(false);
+    }
+  };
+
+  const handleReopenWorkday = async () => {
+    if (!workday) return;
+    autoClosingRef.current = false;
+    try {
+      const res = await startWorkday({
+        date: activeDate,
+        startTime: workday.start_time || new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
+        latitude: workday.start_latitude,
+        longitude: workday.start_longitude,
+        address: workday.start_address
+      });
+      if (res) {
+        setWorkday(res);
+        setWorkdayToast({
+          message: `🔄 Jornada reabierta. Puedes continuar registrando o ajustando paradas.`,
+          type: 'info'
+        });
+        setTimeout(() => setWorkdayToast(null), 4000);
+      }
+    } catch (err) {
+      console.error('Error reabriendo jornada:', err);
+    }
+  };
+
+  // Cierre automático al completar todas las órdenes asignadas del día (solo si la jornada inició formalmente)
+  useEffect(() => {
+    if (!isMileageEnabled || !workday || workday.status !== 'in_progress' || !workday.start_time) return;
+    if (!activeOrders || activeOrders.length === 0) return;
+
+    const pendingCount = activeOrders.filter(o => o.status !== 'Completado' && o.status !== 'No Realizado').length;
+    const completedCount = activeOrders.filter(o => o.status === 'Completado').length;
+
+    if (pendingCount === 0 && completedCount > 0 && !autoClosingRef.current) {
+      autoClosingRef.current = true;
+      handleExecuteCloseWorkday({ manual: false });
+    }
+  }, [activeOrders, workday?.status, workday?.start_time, isMileageEnabled]);
+
   const selectedIndex = selectedOrder ? activeOrders.findIndex(o => String(o.id) === String(selectedOrder.id)) : 0;
   const currentStopNumber = (selectedOrder && Number(selectedOrder.route_order) > 0) ? Number(selectedOrder.route_order) : (selectedIndex + 1);
   const currentTimer = selectedOrder ? jobTimers[selectedOrder.id] : null;
@@ -2694,15 +2951,14 @@ export default function UberDriverView({
             <div className="flex items-center justify-between gap-1 sm:gap-2 pt-0.5">
               {/* Left Action: Circular GPS en la esquina, al lado Llamar */}
               <div className="flex items-center gap-1 sm:gap-1.5 justify-start shrink-0">
-                <a
-                  href={getNavUrl(selectedOrder)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-white/10 text-cyan-400 hover:text-cyan-300 flex items-center justify-center transition active:scale-95 shadow-sm shrink-0"
+                <button
+                  type="button"
+                  onClick={() => handleTriggerNavigation(selectedOrder)}
+                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-slate-800/80 hover:bg-slate-700/80 border border-white/10 text-cyan-400 hover:text-cyan-300 flex items-center justify-center transition active:scale-95 shadow-sm shrink-0 cursor-pointer"
                   title="Abrir navegación GPS (Google Maps / Apple Maps)"
                 >
                   <Navigation className="h-3.5 w-3.5 sm:h-4 sm:w-4 fill-cyan-400/20 text-cyan-400" />
-                </a>
+                </button>
                 {selectedOrder.phone && (
                   <a
                     href={`tel:${selectedOrder.phone}`}
@@ -3182,6 +3438,80 @@ export default function UberDriverView({
                 </div>
 
                 <div className="space-y-2 pt-1">
+                  {/* WORKDAY CONTROL FISCAL Y MILLAJE BANNER */}
+                  {isMileageEnabled && (
+                    (!workday || workday.status === 'none') ? (
+                      <div className="p-2.5 rounded-2xl bg-cyan-950/40 border border-cyan-500/35 flex items-center justify-between gap-2 shadow-sm animate-fade-in">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="w-7 h-7 rounded-xl bg-cyan-500/20 text-cyan-300 flex items-center justify-center shrink-0">
+                            <Zap className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold text-cyan-200 truncate">Jornada aún no iniciada</p>
+                            <p className="text-[9.5px] text-cyan-300/70 truncate">Registra salida inicial para cálculo de regreso</p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingNavOrder(selectedOrder || activeOrders[0]);
+                            setShowStartWorkdayPrompt(true);
+                          }}
+                          className="px-3 py-1 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-black text-[10.5px] transition active:scale-95 cursor-pointer shrink-0 shadow-sm"
+                        >
+                          🚀 Iniciar
+                        </button>
+                      </div>
+                    ) : workday.status === 'in_progress' ? (
+                      <div className="p-2.5 rounded-2xl bg-slate-900/80 border border-emerald-500/35 flex items-center justify-between gap-2 shadow-sm animate-fade-in">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0 shadow-[0_0_8px_rgba(52,211,153,0.6)]" />
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold text-emerald-300 truncate">
+                              Jornada en curso • Salida: {workday.start_time}
+                            </p>
+                            <p className="text-[9.5px] text-slate-400 truncate">
+                              {computedTravesia.totalMiles.toFixed(1)} mi acumuladas entre paradas
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isClosingWorkday}
+                          onClick={() => handleExecuteCloseWorkday({ manual: true })}
+                          className="px-2.5 py-1 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 font-bold text-[10px] transition active:scale-95 cursor-pointer shrink-0"
+                          title="Finalizar jornada manualmente y calcular retorno al Punto A"
+                        >
+                          {isClosingWorkday ? 'Cerrando...' : '🏁 Finalizar'}
+                        </button>
+                      </div>
+                    ) : workday.status === 'completed' ? (
+                      <div className="p-2 rounded-2xl bg-slate-900/60 border border-white/10 flex items-center justify-between gap-2 shadow-sm animate-fade-in">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="w-6 h-6 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+                            <CheckCheck className="h-3.5 w-3.5" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-[10.5px] font-bold text-slate-200 truncate">
+                              Jornada cerrada ({Number(workday.total_miles || 0).toFixed(1)} mi • {formatWorkdayHours(workday.total_minutes)})
+                            </p>
+                            <p className="text-[9px] text-slate-400 truncate">
+                              Salida: {workday.start_time} • Fin: {workday.end_time} • Retorno: +{Number(workday.return_miles || 0).toFixed(1)} mi
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleReopenWorkday}
+                          className="px-2 py-0.5 rounded-lg text-[9px] font-bold text-slate-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 transition active:scale-95 cursor-pointer shrink-0"
+                          title="Reabrir jornada si necesitas continuar trabajando hoy"
+                        >
+                          Reabrir
+                        </button>
+                      </div>
+                    ) : null
+                  )}
+
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-black text-white uppercase tracking-wider">
                       Cola del Día ({activeOrders.length} trabajos)
@@ -3891,7 +4221,96 @@ export default function UberDriverView({
         onOpenPhotos={onOpenPhotos}
         onOpenShareModal={onOpenShareModal}
         localSharedMap={localSharedMap}
+        workday={workday}
+        isMileageEnabled={isMileageEnabled}
+        onWorkdayUpdated={(updated) => {
+          if (updated) setWorkday(updated);
+        }}
       />
+
+      {/* 8. MICRO-MODAL INICIO DE JORNADA (PASO 1) */}
+      {showStartWorkdayPrompt && (
+        <div 
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in select-none"
+          onClick={() => setShowStartWorkdayPrompt(false)}
+        >
+          <div 
+            className="bg-[#101724] border border-cyan-500/35 rounded-3xl w-full max-w-sm p-5 shadow-2xl text-white space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center text-slate-950 shrink-0 shadow-lg shadow-cyan-500/25">
+                  <Car className="h-5 w-5 stroke-[2.5]" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-black text-white truncate">¿Iniciar jornada de trabajo?</h3>
+                  <p className="text-[11px] text-cyan-300/80 truncate">Control fiscal de millas y horas (IRS)</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStartWorkdayPrompt(false)}
+                className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white border border-white/10 flex items-center justify-center transition active:scale-90 cursor-pointer shrink-0 -mr-1 -mt-1"
+                title="Cerrar"
+              >
+                <X className="h-4 w-4 stroke-[2.5]" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Registraremos tu hora de salida y tu ubicación actual como <span className="text-cyan-300 font-semibold">Punto A</span> para calcular automáticamente las millas de regreso al terminar el día.
+            </p>
+
+            <div className="p-3 rounded-2xl bg-slate-900/90 border border-white/10 space-y-1.5 text-xs font-mono">
+              <div className="flex items-center justify-between text-slate-400">
+                <span>Hora de salida:</span>
+                <span className="text-cyan-300 font-bold">{new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}</span>
+              </div>
+              <div className="flex items-center justify-between text-slate-400">
+                <span>Punto A (Origen):</span>
+                <span className="text-slate-200 truncate max-w-[180px]">{userLocation?.lat ? 'Ubicación GPS en vivo' : (pendingNavOrder?.address || 'Ubicación actual')}</span>
+              </div>
+              <div className="flex items-center justify-between text-slate-400">
+                <span>Destino:</span>
+                <span className="text-emerald-400 font-bold truncate max-w-[180px]">{pendingNavOrder?.address || 'Parada seleccionada'}</span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleViewOnlyMap}
+                className="py-2.5 px-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white font-bold text-xs transition active:scale-95 cursor-pointer text-center"
+              >
+                Solo ver en mapa
+              </button>
+              <button
+                type="button"
+                onClick={handleStartWorkdayConfirmed}
+                className="py-2.5 px-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-black text-xs transition active:scale-95 shadow-lg shadow-cyan-500/25 cursor-pointer text-center"
+              >
+                🚀 Iniciar Jornada
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 9. NOTIFICACIÓN TOAST DE JORNADA */}
+      {workdayToast && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 max-w-sm w-[90%] px-4 py-2.5 rounded-2xl bg-slate-900/95 border border-cyan-500/40 text-cyan-200 text-xs font-semibold shadow-2xl flex items-center gap-2 animate-fade-in backdrop-blur-md">
+          <Sparkles className="h-4 w-4 text-cyan-400 shrink-0" />
+          <span className="flex-1 leading-snug">{workdayToast.message}</span>
+          <button 
+            type="button" 
+            onClick={() => setWorkdayToast(null)} 
+            className="text-slate-400 hover:text-white shrink-0 p-1"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
     </div>
   );

@@ -8,6 +8,7 @@ import { exportOrdersToExcel } from '../services/excelExport';
 import { exportAllData, importAllData, clearAllData } from '../services/localDb';
 import { useTheme } from '../context/ThemeContext';
 import { normalizeRateCard } from '../utils/rateUtils';
+import { getLocalDateStr } from '../utils/dateUtils';
 
 const CUTOFF_LABELS = {
   '0': 'Domingo (Lunes a Domingo)',
@@ -102,7 +103,7 @@ export default function ProfileView({ techName, summaryData, onRefresh, onOpenSe
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const dateStr = new Date().toISOString().split('T')[0];
+      const dateStr = getLocalDateStr();
       a.href = url;
       a.download = `Respaldo_Contabilidad_Xfinity_${dateStr}.json`;
       document.body.appendChild(a);
@@ -166,18 +167,20 @@ export default function ProfileView({ techName, summaryData, onRefresh, onOpenSe
   const handleClearData = async () => {
     try {
       setProcessing(true);
-      let clearHandled = false;
       try {
-        const res = await fetch('/api/backup/clear', { method: 'POST' });
-        if (res.ok) clearHandled = true;
-      } catch (err) {}
-      if (!clearHandled) {
-        await clearAllData();
+        await fetch('/api/backup/clear', { method: 'POST' });
+      } catch (err) {
+        console.warn('Clear API error:', err);
       }
+      await clearAllData();
       setShowConfirmClear(false);
       loadActiveSettings();
       showNotification('Datos reiniciados. La aplicación está lista en blanco.', 'success');
       if (onRefresh) onRefresh();
+      // Recarga suave para purgar estados en memoria (workday, mapa, timers)
+      setTimeout(() => {
+        window.location.reload();
+      }, 400);
     } catch (err) {
       console.error(err);
       showNotification('Error al reiniciar: ' + err.message, 'error');

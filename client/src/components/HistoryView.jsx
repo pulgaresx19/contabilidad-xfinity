@@ -19,6 +19,9 @@ import { getOrderRemark, getBoreInfo, formatCableType } from '../utils/remarkUti
 import { stampReceiptPhoto } from '../utils/receiptStamper';
 import { formatAdjustmentReason } from '../utils/adjustmentUtils';
 import { calcOrderRate, normalizeRateCard, DEFAULT_RATE_CARD } from '../utils/rateUtils';
+import FiscalCloseModal from './FiscalCloseModal';
+import { getAllWorkdays } from '../services/workdayService';
+import { computeFiscalSummary } from '../services/fiscalReportService';
 
 const CUTOFF_LABELS = {
   '0': 'Domingo (Lunes a Domingo)',
@@ -63,6 +66,83 @@ export default function HistoryView({
   const [confirmPaymentWeek, setConfirmPaymentWeek] = useState(null);
   const [receiptPhotoPreview, setReceiptPhotoPreview] = useState(null);
   const [receiptFileName, setReceiptFileName] = useState('');
+
+  // Control Fiscal y Cierre Anual IRS
+  const [isMileageEnabled, setIsMileageEnabled] = useState(false);
+  const [showFiscalModal, setShowFiscalModal] = useState(false);
+  const [fiscalWorkdays, setFiscalWorkdays] = useState([]);
+  const [fiscalExpenses, setFiscalExpenses] = useState([]);
+  const [fiscalLoading, setFiscalLoading] = useState(false);
+  const [techDefaultName, setTechDefaultName] = useState('Javier (P0G1)');
+
+  useEffect(() => {
+    try {
+      const cached = localStorage.getItem('xfinity_cached_settings');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        setIsMileageEnabled(parsed.mileage_tracking_enabled === '1' || parsed.mileage_tracking_enabled === true);
+        if (parsed.tech_default) setTechDefaultName(parsed.tech_default);
+      }
+    } catch (_) {}
+
+    fetch('/api/settings')
+      .then(r => r.ok ? r.json() : null)
+      .then(data => {
+        if (data) {
+          setIsMileageEnabled(data.mileage_tracking_enabled === '1' || data.mileage_tracking_enabled === true);
+          if (data.tech_default) setTechDefaultName(data.tech_default);
+        }
+      })
+      .catch(() => {});
+
+    const handleSettingsUpdated = (e) => {
+      const detail = e?.detail;
+      if (detail) {
+        if (detail.mileage_tracking_enabled !== undefined) {
+          setIsMileageEnabled(detail.mileage_tracking_enabled === '1' || detail.mileage_tracking_enabled === true);
+        }
+        if (detail.tech_default) setTechDefaultName(detail.tech_default);
+      }
+    };
+    window.addEventListener('xfinity-settings-updated', handleSettingsUpdated);
+    return () => window.removeEventListener('xfinity-settings-updated', handleSettingsUpdated);
+  }, []);
+
+  // Cargar jornadas (millas) y todos los gastos mensuales cuando el control fiscal está activo
+  useEffect(() => {
+    if (!isMileageEnabled) return;
+    if (subTab !== 'all_orders' && !showFiscalModal) return;
+
+    let isSubscribed = true;
+    setFiscalLoading(true);
+    Promise.all([
+      getAllWorkdays(selectedYear),
+      fetch('/api/expenses').then((r) => (r.ok ? r.json() : [])).catch(() => [])
+    ])
+      .then(([wds, exps]) => {
+        if (!isSubscribed) return;
+        setFiscalWorkdays(Array.isArray(wds) ? wds : []);
+        setFiscalExpenses(Array.isArray(exps) ? exps : []);
+      })
+      .finally(() => {
+        if (isSubscribed) setFiscalLoading(false);
+      });
+
+    return () => {
+      isSubscribed = false;
+    };
+  }, [isMileageEnabled, subTab, showFiscalModal, selectedYear, orders.length]);
+
+  const fiscalSummary = useMemo(
+    () =>
+      computeFiscalSummary({
+        year: selectedYear,
+        orders,
+        expenses: fiscalExpenses,
+        workdays: fiscalWorkdays
+      }),
+    [selectedYear, orders, fiscalExpenses, fiscalWorkdays]
+  );
   const [receiptIsPdf, setReceiptIsPdf] = useState(false);
   const [reconciling, setReconciling] = useState(false);
   const [reconciliationResult, setReconciliationResult] = useState(null);
@@ -1055,6 +1135,36 @@ ${jobLines}
             </div>
           </div>
 
+          {/* APARTADO DE CIERRE FISCAL ANUAL & REPORTES IRS (Activo solo con Control Fiscal habilitado) */}
+          {isMileageEnabled && (
+            <div 
+              onClick={() => setShowFiscalModal(true)}
+              className="p-3 rounded-2xl bg-gradient-to-r from-cyan-950/40 via-slate-900 to-blue-950/40 border border-cyan-500/35 hover:border-cyan-400/60 shadow-lg cursor-pointer transition active:scale-[0.99] group select-none flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 flex items-center justify-center shrink-0 group-hover:bg-cyan-500 group-hover:text-slate-950 transition">
+                  <FileText className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs font-black text-white group-hover:text-cyan-200 transition">
+                      Cierre Fiscal & Reportes IRS
+                    </span>
+                    <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
+                      {selectedYear === 'ALL' ? 'General' : selectedYear}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 truncate mt-0.5">
+                    Bitácora de millas, gastos del vehículo y exportación de reportes
+                  </p>
+                </div>
+              </div>
+              <div className="w-6 h-6 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center text-slate-400 group-hover:text-white shrink-0">
+                <ChevronRight className="h-3.5 w-3.5" />
+              </div>
+            </div>
+          )}
+
           {/* BUSCADOR GENERAL INTELIGENTE */}
           <div className="relative">
             <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
@@ -1982,6 +2092,15 @@ ${jobLines}
           }}
         />
       )}
+
+      {/* MODAL DE CIERRE FISCAL ANUAL & REPORTES IRS */}
+      <FiscalCloseModal
+        isOpen={showFiscalModal}
+        onClose={() => setShowFiscalModal(false)}
+        fiscal={fiscalSummary}
+        loading={fiscalLoading}
+        techName={techDefaultName}
+      />
     </div>
   );
 }

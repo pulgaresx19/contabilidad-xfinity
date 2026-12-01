@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import {
   X, DollarSign, CheckCheck, Clock, Share2,
-  Camera
+  Camera, Car, Zap, Plus, Trash2, ChevronDown, ChevronUp, MapPin
 } from 'lucide-react';
 import { formatDateFriendly } from '../utils/dateUtils';
 import { formatCableType, getBoreInfo } from '../utils/remarkUtils';
+import { getWorkday, deleteWorkdayTrip, calculateMinutesBetween, formatWorkdayHours } from '../services/workdayService';
+import AddExtraTripModal from './AddExtraTripModal';
 
 const formatMoney = (val) => {
   const num = Number(val) || 0;
@@ -19,18 +21,74 @@ export default function DayFinancialModal({
   onSelectJob,
   onOpenPhotos,
   onOpenShareModal,
-  localSharedMap = {}
+  localSharedMap = {},
+  workday = null,
+  isMileageEnabled = false,
+  onWorkdayUpdated
 }) {
-  const [filter, setFilter] = useState('completed'); // 'completed' | 'pending' | 'cancelled' | 'all'
+  const [filter, setFilter] = useState('all'); // 'all' | 'completed' | 'pending' | 'cancelled'
+  const [internalMileageEnabled, setInternalMileageEnabled] = useState(isMileageEnabled);
+  const [internalWorkday, setInternalWorkday] = useState(workday);
 
-  // Siempre que se abra el modal, inicia enfocado en los trabajos Realizados
+  // Estado para Modal Reutilizable de Viaje Extra / Suministros y Reporte Desplegable
+  const [showExtraTripModal, setShowExtraTripModal] = useState(false);
+  const [showTripsReport, setShowTripsReport] = useState(false);
+  const [confirmDeleteTripId, setConfirmDeleteTripId] = useState(null);
+  const [deletingTripId, setDeletingTripId] = useState(null);
+
+  // Siempre que se abra el modal, inicia enfocado en Todos los trabajos
   useEffect(() => {
     if (isOpen) {
-      setFilter('completed');
+      setFilter('all');
+      setShowTripsReport(false);
+      setConfirmDeleteTripId(null);
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (isMileageEnabled !== undefined) {
+      setInternalMileageEnabled(isMileageEnabled);
+    } else {
+      try {
+        const cached = localStorage.getItem('xfinity_cached_settings');
+        if (cached) {
+          const s = JSON.parse(cached);
+          setInternalMileageEnabled(s.mileage_tracking_enabled === '1' || s.mileage_tracking_enabled === true);
+        }
+      } catch (_) {}
+    }
+  }, [isMileageEnabled, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (workday) {
+      setInternalWorkday(workday);
+    }
+    if (activeDate) {
+      getWorkday(activeDate).then((d) => {
+        if (d) setInternalWorkday(d);
+      });
+    }
+  }, [isOpen, workday, activeDate]);
+
+  const handleDeleteExtraTrip = async (tripKey) => {
+    setDeletingTripId(tripKey);
+    try {
+      const updated = await deleteWorkdayTrip({ date: activeDate, tripId: tripKey });
+      if (updated) {
+        setInternalWorkday(updated);
+        if (onWorkdayUpdated) onWorkdayUpdated(updated);
+      }
+    } finally {
+      setDeletingTripId(null);
+      setConfirmDeleteTripId(null);
+    }
+  };
+
   if (!isOpen) return null;
+
+  const currentWorkday = internalWorkday || workday;
+  const effectiveMileage = internalMileageEnabled ?? isMileageEnabled;
 
   const completedOrders = orders.filter((o) => o.status === 'Completado');
   const pendingOrders = orders.filter((o) => o.status !== 'Completado' && o.status !== 'No Realizado');
@@ -40,6 +98,29 @@ export default function DayFinancialModal({
   const pendingEarnings = pendingOrders.reduce((sum, o) => sum + (parseFloat(o.rate_calculated) || 0), 0);
   const totalPotential = completedEarnings + pendingEarnings;
   const completedFootage = completedOrders.reduce((sum, o) => sum + (parseInt(o.drop_footage, 10) || 0), 0);
+
+  const displayMiles = currentWorkday ? (Number(currentWorkday.total_miles) || Number(currentWorkday.drive_miles) || 0) : 0;
+  const displayMinutes = currentWorkday
+    ? (Number(currentWorkday.total_minutes) || (currentWorkday.start_time ? calculateMinutesBetween(currentWorkday.start_time, currentWorkday.end_time || null) : 0))
+    : 0;
+  const hoursWorked = displayMinutes > 0 ? (displayMinutes / 60) : 0;
+  const ratePerHour = hoursWorked > 0 ? (completedEarnings / hoursWorked) : 0;
+  const hasReturn = Number(currentWorkday?.return_miles || 0) > 0;
+  const isCompleted = currentWorkday?.status === 'completed';
+  const isInProgress = currentWorkday?.status === 'in_progress' && Boolean(currentWorkday?.start_time);
+  const isNotStarted = !currentWorkday?.start_time && !isCompleted;
+  const showCockpitBar = Boolean(effectiveMileage);
+
+  const extraTrips = (() => {
+    if (!currentWorkday?.extra_trips) return [];
+    try {
+      return typeof currentWorkday.extra_trips === 'string'
+        ? JSON.parse(currentWorkday.extra_trips)
+        : currentWorkday.extra_trips;
+    } catch (_) {
+      return [];
+    }
+  })();
 
   const displayedOrders = filter === 'completed'
     ? completedOrders
@@ -145,6 +226,158 @@ export default function DayFinancialModal({
               </span>
             </div>
           </div>
+
+          {/* Franja Unificada de Rendimiento de la Jornada y Control Fiscal (siempre visible si control fiscal está activo) */}
+          {showCockpitBar && (
+            <div className="mt-2.5 p-2 rounded-xl bg-slate-900/90 border border-cyan-500/25 space-y-1.5 shadow-xs">
+              <div className="flex items-center justify-between text-[11px] font-mono">
+                <div className="flex items-center gap-1.5 min-w-0 truncate">
+                  <Car className={`h-3.5 w-3.5 shrink-0 ${displayMiles > 0 ? 'text-cyan-400' : 'text-slate-500'}`} />
+                  <span className={`font-bold tracking-tight ${displayMiles > 0 ? 'text-white' : 'text-slate-400'}`}>
+                    {displayMiles.toFixed(1)} mi
+                  </span>
+                  {hasReturn ? (
+                    <span className="text-[9.5px] text-cyan-300 font-sans font-medium truncate">(con regreso)</span>
+                  ) : isInProgress ? (
+                    <span className="text-[9.5px] text-amber-300 font-sans font-medium truncate">(en curso)</span>
+                  ) : isNotStarted ? (
+                    <span className="text-[9.5px] text-slate-500 font-sans font-medium truncate">(sin iniciar)</span>
+                  ) : null}
+                  {Number(currentWorkday?.extra_miles || 0) > 0 && (
+                    <span className="text-[9.5px] text-emerald-400 font-sans font-bold truncate">
+                      (+{Number(currentWorkday.extra_miles).toFixed(1)} extra)
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0 px-2.5 border-x border-white/10">
+                  <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                  <span className={`font-semibold ${displayMinutes > 0 ? 'text-slate-200' : 'text-slate-500'}`}>
+                    {displayMinutes > 0 ? formatWorkdayHours(displayMinutes) : '0h 0m'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Zap className={`h-3.5 w-3.5 shrink-0 ${ratePerHour > 0 ? 'text-amber-400' : 'text-slate-500'}`} />
+                  <span className={`font-black ${ratePerHour > 0 ? 'text-emerald-400' : 'text-slate-500'}`}>
+                    ${ratePerHour > 0 ? ratePerHour.toFixed(2) : '0.00'}/h
+                  </span>
+                </div>
+              </div>
+
+              {/* Fila sutil de Viaje Extra / Suministros */}
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/5 text-[10px]">
+                {extraTrips.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTripsReport((prev) => !prev);
+                      setConfirmDeleteTripId(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 -ml-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-300 font-bold transition active:scale-95 cursor-pointer min-w-0 truncate"
+                    title="Ver detalle y gestionar viajes extra del día"
+                  >
+                    <span className="truncate">
+                      📦 {extraTrips.length} {extraTrips.length === 1 ? 'viaje extra' : 'viajes extra'} (+{Number(currentWorkday.extra_miles || 0).toFixed(1)} mi)
+                    </span>
+                    {showTripsReport ? (
+                      <ChevronUp className="h-3 w-3 shrink-0 text-emerald-400" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3 shrink-0 text-emerald-400" />
+                    )}
+                  </button>
+                ) : (
+                  <span className="text-slate-400 truncate">
+                    ¿Viaje a bodega, gasolinera o tienda?
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowExtraTripModal(true)}
+                  className="px-2 py-0.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-400/30 font-bold transition active:scale-95 cursor-pointer shrink-0 inline-flex items-center gap-1"
+                  title="Añadir viaje de logística, material o combustible"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Añadir Viaje</span>
+                </button>
+              </div>
+
+              {/* Reporte Desplegable de Viajes Extra del Día (Inspección y Eliminación) */}
+              {showTripsReport && extraTrips.length > 0 && (
+                <div className="pt-1.5 border-t border-white/10 space-y-1.5 max-h-36 overflow-y-auto sleek-scroll animate-fade-in">
+                  {extraTrips.map((trip, idx) => {
+                    const tripKey = trip.id ? String(trip.id) : `idx_${idx}`;
+                    const isConfirming = confirmDeleteTripId === tripKey;
+                    const isDeleting = deletingTripId === tripKey;
+                    const isRoundTrip = trip.trip_type !== 'one_way';
+                    return (
+                      <div
+                        key={tripKey}
+                        className="p-2 rounded-xl bg-[#131c29] border border-white/10 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <MapPin className="h-3 w-3 text-cyan-400 shrink-0" />
+                            <span className="text-[11px] font-bold text-white truncate">
+                              {trip.destination || 'Viaje de logística'}
+                            </span>
+                            <span className="text-[8.5px] font-mono font-bold px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/25 shrink-0">
+                              {isRoundTrip ? '2x' : '1x'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[9.5px] text-slate-400 mt-0.5 pl-4 min-w-0">
+                            <span className="truncate">{trip.reason || 'Logística / material'}</span>
+                            {trip.time && (
+                              <>
+                                <span>•</span>
+                                <span className="font-mono shrink-0">{trip.time}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[11px] font-black font-mono text-emerald-400">
+                            +{Number(trip.miles || 0).toFixed(1)} mi
+                          </span>
+
+                          {isConfirming ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() => handleDeleteExtraTrip(tripKey)}
+                                className="px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[9.5px] font-black transition cursor-pointer disabled:opacity-50"
+                              >
+                                {isDeleting ? '...' : 'Sí'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() => setConfirmDeleteTripId(null)}
+                                className="px-1.5 py-0.5 rounded-md bg-white/10 hover:bg-white/15 text-slate-300 text-[9.5px] font-bold transition cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteTripId(tripKey)}
+                              className="p-1 text-slate-500 hover:text-rose-400 hover:bg-rose-500/15 rounded-lg transition active:scale-90 cursor-pointer"
+                              title="Eliminar viaje extra"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* 3. Filtros Segmentados 4 Columnas: Todos, Realizados, Pendientes, Cancelados (Estilo Cockpit) */}
@@ -388,6 +621,27 @@ export default function DayFinancialModal({
           </button>
         </div>
       </div>
+
+      {/* MODAL REUTILIZABLE: AÑADIR VIAJE EXTRA / LOGÍSTICA / MATERIAL */}
+      <AddExtraTripModal
+        isOpen={showExtraTripModal}
+        onClose={() => setShowExtraTripModal(false)}
+        activeDate={activeDate}
+        existingTrips={extraTrips}
+        originCoords={internalWorkday?.start_latitude ? { lat: internalWorkday.start_latitude, lng: internalWorkday.start_longitude } : null}
+        onTripSaved={(updated) => {
+          if (updated) {
+            setInternalWorkday(updated);
+            if (onWorkdayUpdated) onWorkdayUpdated(updated);
+          }
+        }}
+        onWorkdayUpdated={(updated) => {
+          if (updated) {
+            setInternalWorkday(updated);
+            if (onWorkdayUpdated) onWorkdayUpdated(updated);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -1264,6 +1264,7 @@ export async function createExpense(data) {
     month_key: data.month_key || expDate.substring(0, 7),
     expense_date: expDate,
     category: data.category || 'Combustible',
+    expense_type: data.expense_type || 'business',
     description: data.description || '',
     amount: parseFloat(data.amount) || 0,
     receipt_photo: data.receipt_photo || null,
@@ -1271,11 +1272,14 @@ export async function createExpense(data) {
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString()
   };
+  if (data.id !== undefined && data.id !== null) {
+    newExp.id = Number(data.id);
+  }
 
   return new Promise((resolve, reject) => {
     const tx = db.transaction('monthly_expenses', 'readwrite');
     const store = tx.objectStore('monthly_expenses');
-    const req = store.add(newExp);
+    const req = newExp.id ? store.put(newExp) : store.add(newExp);
 
     req.onsuccess = () => {
       newExp.id = req.result;
@@ -1454,15 +1458,35 @@ export async function exportAllData() {
       : { result: [] };
 
     tx.oncomplete = () => {
+      // Recolectar jornadas (daily_workdays) y destinos frecuentes desde localStorage
+      const workdays = [];
+      let frequent_destinations = null;
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('xfinity_workday_')) {
+            const raw = localStorage.getItem(k);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (parsed && parsed.date) workdays.push(parsed);
+            }
+          }
+        }
+        const rawFreq = localStorage.getItem('xfinity_saved_frequent_destinations_v1');
+        if (rawFreq) frequent_destinations = JSON.parse(rawFreq);
+      } catch (_) {}
+
       const backup = {
-        version: 1,
+        version: 2,
         exported_at: new Date().toISOString(),
         settings: settingsReq.result || [],
         orders: ordersReq.result || [],
         photos: photosReq.result || [],
         expenses: expReq.result || [],
         sheets: sheetsReq.result || [],
-        week_receipts: receiptsReq.result || []
+        week_receipts: receiptsReq.result || [],
+        workdays,
+        frequent_destinations
       };
       resolve(JSON.stringify(backup, null, 2));
     };
@@ -1532,6 +1556,26 @@ export async function importAllData(jsonString) {
       });
     }
 
+    // Restore Daily Workdays & Frequent Destinations in localStorage
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('xfinity_workday_')) {
+          localStorage.removeItem(k);
+        }
+      }
+      if (Array.isArray(data.workdays)) {
+        data.workdays.forEach((w) => {
+          if (w && w.date) {
+            localStorage.setItem(`xfinity_workday_${w.date}`, JSON.stringify(w));
+          }
+        });
+      }
+      if (Array.isArray(data.frequent_destinations) && data.frequent_destinations.length > 0) {
+        localStorage.setItem('xfinity_saved_frequent_destinations_v1', JSON.stringify(data.frequent_destinations));
+      }
+    } catch (_) {}
+
     tx.oncomplete = () => resolve({ success: true, count: data.orders?.length || 0 });
     tx.onerror = () => reject(tx.error);
   });
@@ -1552,11 +1596,12 @@ export async function clearAllData() {
     tx.objectStore('settings').clear();
     if (hasReceiptsStore) tx.objectStore('week_receipts').clear();
 
-    // Clean any legacy receipt keys from localStorage
+    // Limpiar localStorage completamente (preservando únicamente PIN de seguridad y modo de tema)
     try {
+      const preserveKeys = new Set(['XFINITY_APP_PIN_HASH', 'XFINITY_AURA_PIN_HASH', 'theme_mode']);
       for (let i = localStorage.length - 1; i >= 0; i--) {
         const k = localStorage.key(i);
-        if (k && (k.startsWith('receipt_') || k.startsWith('xfinity_cached_'))) {
+        if (k && !preserveKeys.has(k)) {
           localStorage.removeItem(k);
         }
       }

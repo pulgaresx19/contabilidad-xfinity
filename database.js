@@ -257,6 +257,27 @@ function initDb() {
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS daily_workdays (
+      date TEXT PRIMARY KEY,
+      start_time TEXT,
+      end_time TEXT,
+      start_latitude REAL,
+      start_longitude REAL,
+      start_address TEXT,
+      end_latitude REAL,
+      end_longitude REAL,
+      end_address TEXT,
+      drive_miles REAL DEFAULT 0,
+      return_miles REAL DEFAULT 0,
+      extra_miles REAL DEFAULT 0,
+      extra_trips TEXT DEFAULT '[]',
+      total_miles REAL DEFAULT 0,
+      total_minutes REAL DEFAULT 0,
+      status TEXT DEFAULT 'in_progress',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE INDEX IF NOT EXISTS idx_monthly_expenses_month ON monthly_expenses(month_key);
 
   `);
@@ -318,6 +339,13 @@ function initDb() {
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
   `);
+
+  try {
+    db.exec("ALTER TABLE daily_workdays ADD COLUMN extra_miles REAL DEFAULT 0");
+  } catch (e) {}
+  try {
+    db.exec("ALTER TABLE daily_workdays ADD COLUMN extra_trips TEXT DEFAULT '[]'");
+  } catch (e) {}
 
   // Performance indexes for frequent queries
   db.exec(`

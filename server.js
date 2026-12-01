@@ -1991,7 +1991,9 @@ app.get('/api/monthly-summary', (req, res) => {
     const personalExpensesByCategory = {};
 
     const PERSONAL_CATS = new Set([
-      'Pago de Renta', 'Comida / Súper', 'Comida', 'Auto Personal', 'Teléfono / Internet', 'Salud & Médicos', 'Otros Personal'
+      'Pago de Renta', 'Renta', 'Comida / Súper', 'Comida', 'Alimentación',
+      'Auto Personal', 'Teléfono', 'Teléfono / Internet', 'Telefonía',
+      'Salud y Médicos', 'Salud & Médicos', 'Otros Personal'
     ]);
 
     for (const exp of expenses) {
@@ -2070,7 +2072,9 @@ app.post('/api/expenses', uploadExpense.any(), async (req, res) => {
     }
 
     const PERSONAL_CATS = new Set([
-      'Pago de Renta', 'Comida / Súper', 'Comida', 'Auto Personal', 'Teléfono / Internet', 'Salud & Médicos', 'Otros Personal'
+      'Pago de Renta', 'Renta', 'Comida / Súper', 'Comida', 'Alimentación',
+      'Auto Personal', 'Teléfono', 'Teléfono / Internet', 'Telefonía',
+      'Salud y Médicos', 'Salud & Médicos', 'Otros Personal'
     ]);
     const resolvedType = expense_type || (PERSONAL_CATS.has(category) ? 'personal' : 'business');
 
@@ -2149,6 +2153,240 @@ app.delete('/api/expenses/:id', (req, res) => {
     }
     res.json({ success: true });
   } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 10e. Workdays & Mileage Endpoints (IRS / 1099)
+app.get('/api/workdays', (req, res) => {
+  try {
+    const year = req.query.year;
+    let rows;
+    if (year && year !== 'ALL') {
+      rows = db.prepare('SELECT * FROM daily_workdays WHERE date LIKE ? ORDER BY date DESC').all(`${year}-%`);
+    } else {
+      rows = db.prepare('SELECT * FROM daily_workdays ORDER BY date DESC').all();
+    }
+    res.json(rows || []);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get('/api/workdays/:date', (req, res) => {
+  try {
+    const row = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(req.params.date);
+    res.json(row || { date: req.params.date, status: 'none' });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/workdays/start', (req, res) => {
+  try {
+    const { date, start_time, start_latitude, start_longitude, start_address } = req.body || {};
+    if (!date) return res.status(400).json({ error: 'La fecha es obligatoria' });
+
+    const nowTime = start_time || new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+    const stmt = db.prepare(`
+      INSERT INTO daily_workdays (date, start_time, start_latitude, start_longitude, start_address, status, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'in_progress', CURRENT_TIMESTAMP)
+      ON CONFLICT(date) DO UPDATE SET
+        start_time = COALESCE(excluded.start_time, daily_workdays.start_time),
+        start_latitude = COALESCE(excluded.start_latitude, daily_workdays.start_latitude),
+        start_longitude = COALESCE(excluded.start_longitude, daily_workdays.start_longitude),
+        start_address = COALESCE(excluded.start_address, daily_workdays.start_address),
+        status = 'in_progress',
+        updated_at = CURRENT_TIMESTAMP
+    `);
+    stmt.run(date, nowTime, start_latitude || null, start_longitude || null, start_address || null);
+
+    const updated = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
+    res.json(updated);
+  } catch (error) {
+    console.error('Error starting workday:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/workdays/close', (req, res) => {
+  try {
+    const { date, end_time, end_latitude, end_longitude, end_address, return_miles, return_minutes, drive_miles, total_miles, total_minutes } = req.body || {};
+    if (!date) return res.status(400).json({ error: 'La fecha es obligatoria' });
+
+    const existing = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
+    const existingExtra = Number(existing?.extra_miles) || 0;
+    const driveM = Number(drive_miles) || 0;
+    const returnM = Number(return_miles) || 0;
+    const baseRouteMiles = (driveM > 0 || returnM > 0) ? (driveM + returnM) : (Number(total_miles) || 0);
+    const finalTotalMiles = Number((baseRouteMiles + existingExtra).toFixed(1));
+
+    const nowTime = end_time || new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+    if (existing) {
+      db.prepare(`
+        UPDATE daily_workdays SET
+          end_time = ?,
+          end_latitude = ?,
+          end_longitude = ?,
+          end_address = ?,
+          drive_miles = ?,
+          return_miles = ?,
+          total_miles = ?,
+          total_minutes = ?,
+          status = 'completed',
+          updated_at = CURRENT_TIMESTAMP
+        WHERE date = ?
+      `).run(
+        nowTime,
+        end_latitude || null,
+        end_longitude || null,
+        end_address || null,
+        driveM,
+        returnM,
+        finalTotalMiles,
+        Number(total_minutes) || 0,
+        date
+      );
+    } else {
+      db.prepare(`
+        INSERT INTO daily_workdays (date, end_time, end_latitude, end_longitude, end_address, drive_miles, return_miles, total_miles, total_minutes, status, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', CURRENT_TIMESTAMP)
+      `).run(
+        date,
+        nowTime,
+        end_latitude || null,
+        end_longitude || null,
+        end_address || null,
+        driveM,
+        returnM,
+        finalTotalMiles,
+        Number(total_minutes) || 0
+      );
+    }
+
+    const updated = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
+    res.json(updated);
+  } catch (error) {
+    console.error('Error closing workday:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/workdays/adjust', (req, res) => {
+  try {
+    const { date, start_time, end_time, total_miles, total_minutes, status } = req.body || {};
+    if (!date) return res.status(400).json({ error: 'La fecha es obligatoria' });
+
+    const stmt = db.prepare(`
+      INSERT INTO daily_workdays (date, start_time, end_time, total_miles, total_minutes, status, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(date) DO UPDATE SET
+        start_time = COALESCE(excluded.start_time, daily_workdays.start_time),
+        end_time = COALESCE(excluded.end_time, daily_workdays.end_time),
+        total_miles = COALESCE(excluded.total_miles, daily_workdays.total_miles),
+        total_minutes = COALESCE(excluded.total_minutes, daily_workdays.total_minutes),
+        status = COALESCE(excluded.status, daily_workdays.status),
+        updated_at = CURRENT_TIMESTAMP
+    `);
+    stmt.run(date, start_time || null, end_time || null, Number(total_miles) || 0, Number(total_minutes) || 0, status || 'in_progress');
+
+    const updated = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
+    res.json(updated);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/workdays/trip', (req, res) => {
+  try {
+    const { date, destination, miles, trip_type, reason, minutes } = req.body || {};
+    if (!date) return res.status(400).json({ error: 'La fecha es obligatoria' });
+    const tripMiles = Number(miles) || 0;
+    if (tripMiles <= 0) return res.status(400).json({ error: 'Las millas deben ser mayores a 0' });
+
+    let existing = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
+    let trips = [];
+    if (existing && existing.extra_trips) {
+      try { trips = JSON.parse(existing.extra_trips); } catch (_) { trips = []; }
+    }
+    const newTrip = {
+      id: Date.now().toString(),
+      destination: destination || 'Viaje de logística / material',
+      miles: tripMiles,
+      trip_type: trip_type || 'round_trip',
+      reason: reason || 'Carga de material Drop Bury',
+      minutes: Number(minutes) || Math.round(tripMiles * 2.2),
+      time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+    };
+    trips.push(newTrip);
+
+    const prevExtra = Number(existing?.extra_miles) || 0;
+    const newExtra = Number((prevExtra + tripMiles).toFixed(1));
+    const driveMiles = Number(existing?.drive_miles) || 0;
+    const returnMiles = Number(existing?.return_miles) || 0;
+    const totalMiles = Number((driveMiles + returnMiles + newExtra).toFixed(1));
+
+    const stmt = db.prepare(`
+      INSERT INTO daily_workdays (date, extra_miles, extra_trips, total_miles, status, updated_at)
+      VALUES (?, ?, ?, ?, 'in_progress', CURRENT_TIMESTAMP)
+      ON CONFLICT(date) DO UPDATE SET
+        extra_miles = excluded.extra_miles,
+        extra_trips = excluded.extra_trips,
+        total_miles = ?,
+        updated_at = CURRENT_TIMESTAMP
+    `);
+    stmt.run(date, newExtra, JSON.stringify(trips), totalMiles, totalMiles);
+
+    const updated = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
+    res.json(updated);
+  } catch (error) {
+    console.error('Error adding workday trip:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.delete('/api/workdays/trip/:date/:tripId', (req, res) => {
+  try {
+    const { date, tripId } = req.params;
+    if (!date || !tripId) return res.status(400).json({ error: 'Fecha e ID de viaje son obligatorios' });
+
+    const existing = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
+    if (!existing) {
+      return res.json({ date, status: 'none', extra_miles: 0, extra_trips: '[]', total_miles: 0 });
+    }
+
+    let trips = [];
+    if (existing.extra_trips) {
+      try { trips = JSON.parse(existing.extra_trips); } catch (_) { trips = []; }
+    }
+
+    const filteredTrips = trips.filter((t, idx) => {
+      if (String(tripId).startsWith('idx_')) {
+        return `idx_${idx}` !== String(tripId);
+      }
+      return String(t.id) !== String(tripId);
+    });
+
+    const newExtra = Number(filteredTrips.reduce((sum, t) => sum + (Number(t.miles) || 0), 0).toFixed(1));
+    const driveMiles = Number(existing.drive_miles) || 0;
+    const returnMiles = Number(existing.return_miles) || 0;
+    const totalMiles = Number((driveMiles + returnMiles + newExtra).toFixed(1));
+    const nextStatus = (!existing.start_time && filteredTrips.length === 0) ? 'none' : existing.status;
+
+    db.prepare(`
+      UPDATE daily_workdays SET
+        extra_miles = ?,
+        extra_trips = ?,
+        total_miles = ?,
+        status = ?,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE date = ?
+    `).run(newExtra, JSON.stringify(filteredTrips), totalMiles, nextStatus, date);
+
+    const updated = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
+    res.json(updated);
+  } catch (error) {
+    console.error('Error deleting workday trip:', error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -2234,9 +2472,13 @@ app.get('/api/backup/export', (req, res) => {
     try {
       week_receipts = db.prepare('SELECT * FROM week_receipts').all();
     } catch (e) {}
+    let workdays = [];
+    try {
+      workdays = db.prepare('SELECT * FROM daily_workdays ORDER BY date ASC').all();
+    } catch (e) {}
 
     const backup = {
-      version: 1,
+      version: 2,
       app: 'Contabilidad XFinity',
       exported_at: new Date().toISOString(),
       counts: {
@@ -2245,14 +2487,16 @@ app.get('/api/backup/export', (req, res) => {
         expenses: expenses.length,
         sheets: sheets.length,
         settings: settings.length,
-        week_receipts: week_receipts.length
+        week_receipts: week_receipts.length,
+        workdays: workdays.length
       },
       settings,
       orders,
       photos,
       expenses,
       sheets,
-      week_receipts
+      week_receipts,
+      workdays
     };
 
     res.set('Content-Disposition', `attachment; filename="Respaldo_Contabilidad_Xfinity_${new Date().toISOString().split('T')[0]}.json"`);
@@ -2367,8 +2611,8 @@ app.post('/api/backup/restore', (req, res) => {
       if (Array.isArray(data.expenses)) {
         db.prepare('DELETE FROM monthly_expenses').run();
         const stmtExpense = db.prepare(`
-          INSERT INTO monthly_expenses (id, month_key, expense_date, category, description, amount, receipt_photo, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO monthly_expenses (id, month_key, expense_date, category, expense_type, description, amount, receipt_photo, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         for (const e of data.expenses) {
           stmtExpense.run(
@@ -2376,6 +2620,7 @@ app.post('/api/backup/restore', (req, res) => {
             e.month_key || (e.expense_date ? e.expense_date.slice(0, 7) : new Date().toISOString().slice(0, 7)),
             e.expense_date || new Date().toISOString().split('T')[0],
             e.category || 'Combustible',
+            e.expense_type || 'business',
             e.description || '',
             parseFloat(e.amount) || 0,
             e.receipt_photo || null,
@@ -2428,6 +2673,43 @@ app.post('/api/backup/restore', (req, res) => {
           }
         } catch (e) {}
       }
+
+      // 6. Daily Workdays & Mileage Log (IRS / 1099)
+      if (Array.isArray(data.workdays)) {
+        try {
+          db.prepare('DELETE FROM daily_workdays').run();
+          const stmtWorkday = db.prepare(`
+            INSERT OR REPLACE INTO daily_workdays (
+              date, start_time, end_time, start_latitude, start_longitude, start_address,
+              end_latitude, end_longitude, end_address, drive_miles, return_miles, extra_miles,
+              total_miles, total_minutes, extra_trips, status, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+          `);
+          for (const w of data.workdays) {
+            if (w && w.date) {
+              stmtWorkday.run(
+                w.date,
+                w.start_time || null,
+                w.end_time || null,
+                w.start_latitude ?? null,
+                w.start_longitude ?? null,
+                w.start_address || null,
+                w.end_latitude ?? null,
+                w.end_longitude ?? null,
+                w.end_address || null,
+                Number(w.drive_miles) || 0,
+                Number(w.return_miles) || 0,
+                Number(w.extra_miles) || 0,
+                Number(w.total_miles) || 0,
+                Number(w.total_minutes) || 0,
+                typeof w.extra_trips === 'string' ? w.extra_trips : JSON.stringify(w.extra_trips || []),
+                w.status || 'completed',
+                w.updated_at || null
+              );
+            }
+          }
+        } catch (e) {}
+      }
     });
 
     restoreTransaction(payload);
@@ -2446,6 +2728,7 @@ app.post('/api/backup/clear', (req, res) => {
       db.prepare('DELETE FROM monthly_expenses').run();
       db.prepare('DELETE FROM dispatch_sheets').run();
       try { db.prepare('DELETE FROM week_receipts').run(); } catch (e) {}
+      try { db.prepare('DELETE FROM daily_workdays').run(); } catch (e) {}
     });
     clearTransaction();
     res.json({ success: true });

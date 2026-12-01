@@ -1,5 +1,8 @@
 import * as XLSX from 'xlsx';
 import { getOrders, getWeeklySummary, getSettings, getExpenses } from './localDb';
+import { getAllWorkdays } from './workdayService';
+import { isPersonalExpense } from '../components/MonthlyView';
+import { getLocalDateStr } from '../utils/dateUtils';
 import { formatAdjustmentReason } from '../utils/adjustmentUtils';
 import { normalizeRateCard } from '../utils/rateUtils';
 import { formatCableType, getBoreInfo } from '../utils/remarkUtils';
@@ -9,18 +12,21 @@ export async function exportOrdersToExcel(filename = null) {
   let summary = null;
   let settings = {};
   let expenses = [];
+  let workdays = [];
 
   try {
-    const [ordRes, sumRes, setRes, expRes] = await Promise.all([
+    const [ordRes, sumRes, setRes, expRes, wdList] = await Promise.all([
       fetch('/api/orders'),
       fetch('/api/weekly-summary'),
       fetch('/api/settings'),
-      fetch('/api/expenses')
+      fetch('/api/expenses'),
+      getAllWorkdays('ALL')
     ]);
     if (ordRes.ok) orders = await ordRes.json();
     if (sumRes.ok) summary = await sumRes.json();
     if (setRes.ok) settings = await setRes.json();
     if (expRes.ok) expenses = await expRes.json();
+    if (Array.isArray(wdList)) workdays = wdList;
   } catch (err) {
     console.warn('Backend fetch for Excel export failed, falling back to localDb:', err);
   }
@@ -86,16 +92,47 @@ export async function exportOrdersToExcel(filename = null) {
     'Comprobante Adjunto': (w.receipt_photo || w.receipt_filename) ? 'SÍ' : 'NO'
   }));
 
-  // 3. Prepare Monthly Expenses Sheet Data
+  // 3. Prepare Monthly Expenses Sheet Data (con clasificación fiscal Negocio vs Personal)
   const totalExpensesAll = (expenses || []).reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-  const expenseRows = (expenses || []).map((e) => ({
-    'Fecha Gasto': e.expense_date || '',
-    'Mes Contable': e.month_key || (e.expense_date ? e.expense_date.slice(0, 7) : ''),
-    'Categoría': e.category || 'Combustible',
-    'Descripción': e.description || '',
-    'Monto ($ USD)': Number((Number(e.amount) || 0).toFixed(2)),
-    'Ticket Adjunto': (e.receipt_photo || e.receipt_data) ? 'SÍ' : 'NO'
-  }));
+  const totalBusinessExpenses = (expenses || [])
+    .filter((e) => !isPersonalExpense(e))
+    .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const totalPersonalExpenses = (expenses || [])
+    .filter((e) => isPersonalExpense(e))
+    .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+
+  const expenseRows = (expenses || []).map((e) => {
+    const isPers = isPersonalExpense(e);
+    const catLower = String(e.category || '').toLowerCase();
+    const isVeh = !isPers && (catLower.includes('combustible') || catLower.includes('vehículo') || catLower.includes('vehiculo') || catLower.includes('taller'));
+    return {
+      'Fecha Gasto': e.expense_date || '',
+      'Mes Contable': e.month_key || (e.expense_date ? e.expense_date.slice(0, 7) : ''),
+      'Ámbito Fiscal': isPers ? 'Personal (No deducible)' : (isVeh ? 'Negocio - Vehículo' : 'Negocio - Operación'),
+      'Categoría': e.category || 'Combustible',
+      'Descripción': e.description || '',
+      'Monto ($ USD)': Number((Number(e.amount) || 0).toFixed(2)),
+      'Ticket Adjunto': (e.receipt_photo || e.receipt_data) ? 'SÍ' : 'NO'
+    };
+  });
+
+  // 3b. Prepare Mileage Log Sheet Data (Bitácora de Millas)
+  const validWorkdays = (workdays || []).filter((w) => Number(w.total_miles) > 0 || Number(w.extra_miles) > 0 || w.start_time);
+  const totalMilesAll = validWorkdays.reduce((sum, w) => sum + (Number(w.total_miles) || 0), 0);
+  const mileageRows = validWorkdays.map((w) => {
+    const extraM = Number(w.extra_miles) || 0;
+    const totalM = Number(w.total_miles) || 0;
+    const routeM = Number(Math.max(0, totalM - extraM).toFixed(1));
+    return {
+      'Fecha': w.date || '',
+      'Hora Inicio': w.start_time || '-',
+      'Hora Fin': w.end_time || '-',
+      'Millas Ruta / Regreso': routeM,
+      'Millas Logística Extra': extraM,
+      'Total Millas Día': totalM,
+      'Estado': w.status === 'completed' ? 'Completada' : 'En curso'
+    };
+  });
 
   // 4. Prepare Summary Sheet Data
   const kpis = summary?.summary || {};
@@ -119,7 +156,9 @@ export async function exportOrdersToExcel(filename = null) {
     { 'Métrica Contable': 'Producción Total ($)', 'Valor': `$${(Number(kpis.totalAllEarnings) || 0).toFixed(2)}` },
     { 'Métrica Contable': 'Total Cobrado ($)', 'Valor': `$${totalPaid.toFixed(2)}` },
     { 'Métrica Contable': 'Total Pendiente por Cobrar ($)', 'Valor': `$${(Number(kpis.totalPending) || 0).toFixed(2)}` },
-    { 'Métrica Contable': 'Total Gastos Registrados ($)', 'Valor': `-$${totalExpensesAll.toFixed(2)}` },
+    { 'Métrica Contable': 'Gastos de Negocio ($)', 'Valor': `-$${totalBusinessExpenses.toFixed(2)}` },
+    { 'Métrica Contable': 'Gastos Personales ($)', 'Valor': `-$${totalPersonalExpenses.toFixed(2)}` },
+    { 'Métrica Contable': 'Total Millas Reportadas (mi)', 'Valor': `${totalMilesAll.toFixed(1)} mi` },
     { 'Métrica Contable': 'Ganancia Neta Real (Cobrado - Gastos)', 'Valor': `$${netAfterExpenses.toFixed(2)}` }
   ];
 
@@ -166,14 +205,21 @@ export async function exportOrdersToExcel(filename = null) {
   if (expenseRows.length > 0) {
     const wsExpenses = XLSX.utils.json_to_sheet(expenseRows);
     wsExpenses['!cols'] = [
-      { wch: 14 }, { wch: 14 }, { wch: 20 }, { wch: 28 }, { wch: 16 }, { wch: 16 }
+      { wch: 14 }, { wch: 14 }, { wch: 24 }, { wch: 20 }, { wch: 28 }, { wch: 16 }, { wch: 16 }
     ];
     XLSX.utils.book_append_sheet(wb, wsExpenses, 'Gastos Mensuales');
+  }
+  if (mileageRows.length > 0) {
+    const wsMileage = XLSX.utils.json_to_sheet(mileageRows);
+    wsMileage['!cols'] = [
+      { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 22 }, { wch: 22 }, { wch: 18 }, { wch: 14 }
+    ];
+    XLSX.utils.book_append_sheet(wb, wsMileage, 'Bitácora de Millas');
   }
   XLSX.utils.book_append_sheet(wb, wsSummary, 'Resumen Contable');
 
   // 6. Trigger download
-  const dateStr = new Date().toISOString().split('T')[0];
+  const dateStr = getLocalDateStr();
   const finalName = filename || `Contabilidad_Xfinity_${dateStr}.xlsx`;
   XLSX.writeFile(wb, finalName);
 
