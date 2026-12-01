@@ -188,15 +188,21 @@ export async function geocodeAddressWithMapbox(address, city = '', zipCode = '')
  * Searches real-time address suggestions using Mapbox Places API
  * Auto-detects street address, city, state, zip code and precise GPS coordinates.
  */
-export async function searchAddressSuggestions(query) {
+export async function searchAddressSuggestions(query, options = {}) {
   if (!query || typeof query !== 'string' || query.trim().length < 2) {
     return [];
   }
 
   const cleanQ = query.trim();
+  const { includePoi = false, proximity = null } = options || {};
+  const types = includePoi ? 'address,poi' : 'address';
+  const proximityParam =
+    proximity && typeof proximity.lng === 'number' && typeof proximity.lat === 'number'
+      ? `&proximity=${proximity.lng},${proximity.lat}`
+      : '';
 
   try {
-    const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(cleanQ)}.json?access_token=${MAPBOX_TOKEN}&country=US&types=address&autocomplete=true&limit=5`;
+    const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(cleanQ)}.json?access_token=${MAPBOX_TOKEN}&country=US&types=${types}&autocomplete=true&limit=5${proximityParam}`;
     const res = await fetch(url);
     if (res.ok) {
       const data = await res.json();
@@ -232,10 +238,15 @@ export async function searchAddressSuggestions(query) {
             }
           }
 
-          const street = f.address ? `${f.address} ${f.text}` : (f.text || (f.place_name ? f.place_name.split(',')[0] : cleanQ));
+          const isPoi = Array.isArray(f.place_type) && f.place_type.includes('poi');
+          const poiName = isPoi ? (f.text || '') : '';
+          const street = isPoi
+            ? (f.properties?.address || f.text || (f.place_name ? f.place_name.split(',')[0] : cleanQ))
+            : (f.address ? `${f.address} ${f.text}` : (f.text || (f.place_name ? f.place_name.split(',')[0] : cleanQ)));
 
           return {
             id: f.id,
+            poiName,
             streetAddress: street,
             fullAddress: f.place_name || street,
             city: city ? city.toUpperCase() : '',
