@@ -559,9 +559,9 @@ export default function AddExtraTripModal({
             </button>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 w-full min-w-0">
             {/* Input de Millas Compacto */}
-            <div className="relative w-28 shrink-0">
+            <div className="relative w-[86px] sm:w-24 shrink-0">
               <input
                 type="number"
                 step="0.1"
@@ -569,34 +569,29 @@ export default function AddExtraTripModal({
                 value={tripMiles}
                 onChange={(e) => setTripMiles(e.target.value)}
                 placeholder="0.0"
-                className="w-full bg-[#141d2a] border border-cyan-500/40 focus:border-cyan-400 rounded-xl py-1.5 pl-3 pr-8 text-sm font-black font-mono text-cyan-300 focus:outline-none text-left"
+                className="w-full bg-[#141d2a] border border-cyan-500/40 focus:border-cyan-400 rounded-xl py-1.5 pl-2.5 pr-6 text-sm font-black font-mono text-cyan-300 focus:outline-none text-left"
               />
-              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10.5px] font-mono font-bold text-slate-400 pointer-events-none">
+              <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono font-bold text-slate-400 pointer-events-none">
                 mi
               </span>
             </div>
 
-            {/* Selector Lineal Compacto: Ida y Vuelta (2x) vs Solo Ida (1x) */}
-            <div className="flex items-center bg-[#141d2a] p-0.5 rounded-xl border border-white/10 shrink-0 text-[10.5px] font-bold">
+            {/* Selector Lineal Responsive: Ida y vuelta vs Solo ida (nunca se sale de la fila) */}
+            <div className="flex-1 min-w-0 grid grid-cols-2 gap-0.5 bg-[#141d2a] p-0.5 rounded-xl border border-white/10 text-[10px] sm:text-[10.5px] font-bold">
               <button
                 type="button"
                 onClick={() => {
                   setTripType('round_trip');
                   if (tripDest) handleCalculateTripMiles(tripDest, 'round_trip');
                 }}
-                className={`py-1.5 px-2.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                className={`py-1.5 px-1.5 rounded-lg transition cursor-pointer flex items-center justify-center whitespace-nowrap truncate ${
                   tripType === 'round_trip'
                     ? 'bg-cyan-500 text-slate-950 font-black shadow-xs'
                     : 'text-slate-400 hover:text-white'
                 }`}
-                title="Ida y Vuelta (2x distancia)"
+                title="Ida y vuelta (distancia x2)"
               >
-                <span>🔁 Ida y Vuelta</span>
-                <span className={`text-[9px] px-1 py-0.2 rounded font-mono font-black ${
-                  tripType === 'round_trip' ? 'bg-slate-950/20 text-slate-950' : 'text-slate-500 bg-white/5'
-                }`}>
-                  2x
-                </span>
+                Ida y vuelta
               </button>
 
               <button
@@ -605,19 +600,14 @@ export default function AddExtraTripModal({
                   setTripType('one_way');
                   if (tripDest) handleCalculateTripMiles(tripDest, 'one_way');
                 }}
-                className={`py-1.5 px-2.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                className={`py-1.5 px-1.5 rounded-lg transition cursor-pointer flex items-center justify-center whitespace-nowrap truncate ${
                   tripType === 'one_way'
                     ? 'bg-cyan-500 text-slate-950 font-black shadow-xs'
                     : 'text-slate-400 hover:text-white'
                 }`}
-                title="Solo Ida (1x distancia)"
+                title="Solo ida (distancia x1)"
               >
-                <span>➡️ Solo Ida</span>
-                <span className={`text-[9px] px-1 py-0.2 rounded font-mono font-black ${
-                  tripType === 'one_way' ? 'bg-slate-950/20 text-slate-950' : 'text-slate-500 bg-white/5'
-                }`}>
-                  1x
-                </span>
+                Solo ida
               </button>
             </div>
           </div>

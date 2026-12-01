@@ -3,10 +3,11 @@ import {
   X, DollarSign, CheckCheck, Clock, Share2,
   Camera, Car, Zap, Plus, Trash2, ChevronDown, ChevronUp, MapPin
 } from 'lucide-react';
-import { formatDateFriendly } from '../utils/dateUtils';
+import { formatDateFriendly, getLocalDateStr } from '../utils/dateUtils';
 import { formatCableType, getBoreInfo } from '../utils/remarkUtils';
 import { getWorkday, deleteWorkdayTrip, calculateMinutesBetween, formatWorkdayHours } from '../services/workdayService';
 import AddExtraTripModal from './AddExtraTripModal';
+import EmptyStateCard from './EmptyStateCard';
 
 const formatMoney = (val) => {
   const num = Number(val) || 0;
@@ -446,10 +447,23 @@ export default function DayFinancialModal({
 
         {/* 4. Lista de Trabajos y Tarifas */}
         <div className="p-2.5 sm:p-3 space-y-2 overflow-y-auto flex-1 min-h-0 bg-[#0e1622] sleek-scroll">
-          {displayedOrders.length === 0 ? (
+          {orders.length === 0 ? (
+            <div className="my-2">
+              <EmptyStateCard
+                icon={Clock}
+                iconColor="cyan"
+                title="Sin trabajos en esta fecha"
+                description={
+                  activeDate === getLocalDateStr()
+                    ? 'No tienes trabajos registrados para hoy aún. Escanea tu hoja de despacho o añade el primer trabajo.'
+                    : `No hay órdenes registradas para el día ${formatDateFriendly(activeDate)}.`
+                }
+              />
+            </div>
+          ) : displayedOrders.length === 0 ? (
             <div className="bg-[#131b26] border border-white/10 rounded-2xl p-6 text-center space-y-2 select-none shadow-md my-4">
               <p className="text-xs font-bold text-slate-300">
-                No se encontraron trabajos con el filtro "{filter === 'completed' ? 'Completado' : filter === 'cancelled' ? 'No Realizado' : filter === 'pending' ? 'Pendiente' : filter}"
+                No se encontraron trabajos con el filtro "{filter === 'completed' ? 'Realizados' : filter === 'cancelled' ? 'Cancelados' : filter === 'pending' ? 'Pendientes' : 'Todos'}"
               </p>
               <p className="text-[11px] text-slate-500">
                 Prueba seleccionando otro estado para ver las órdenes del día.
