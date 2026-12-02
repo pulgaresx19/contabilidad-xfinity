@@ -178,6 +178,21 @@ export function buildLocalOrdersSummary(orders = [], summaryData = null) {
   };
 }
 
+export function getAuraRequestHeaders(baseUrl = getAuraCoreUrl()) {
+  const headers = { 'Content-Type': 'application/json' };
+  const cleanUrl = String(baseUrl || '').trim();
+  const isSameOriginProxy =
+    cleanUrl.startsWith('/') ||
+    (typeof window !== 'undefined' &&
+      window.location &&
+      cleanUrl.startsWith(`${window.location.origin}/auracore`));
+
+  if (isSameOriginProxy) {
+    headers['x-aura-auth'] = EXPECTED_PIN_HASH;
+  }
+  return headers;
+}
+
 export async function interactWithAuraCore({
   text = '',
   imageFile = null,
@@ -200,10 +215,7 @@ export async function interactWithAuraCore({
   try {
     const res = await fetch(`${baseUrl}/api/interact`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-aura-auth': EXPECTED_PIN_HASH
-      },
+      headers: getAuraRequestHeaders(baseUrl),
       signal: ctrl.signal,
       body: JSON.stringify({
         appId: 'contabilidad',

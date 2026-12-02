@@ -1,7 +1,7 @@
 import * as localDb from './localDb';
 import { compressImage, dataUrlToBlob, fileToDataUrl } from './imageUtils';
 import { recognizeDispatchSheet, parseDispatchLine } from './ocrService';
-import { getAuraCoreUrl } from './auraService';
+import { getAuraCoreUrl, getAuraRequestHeaders } from './auraService';
 import { DEFAULT_RATE_CARD, normalizeRateCard } from '../utils/rateUtils';
 import { isAuraPinAuthorized } from '../utils/pinAuth';
 import { getLocalDateStr, normalizeDateStr } from '../utils/dateUtils';
@@ -825,7 +825,7 @@ export function initApiAdapter() {
           try {
             const auraRes = await originalFetch(`${auraBase}/api/reconcile-settlement`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: getAuraRequestHeaders(auraBase),
               body: JSON.stringify(forwardPayload)
             });
             const auditData = await auraRes.json();
