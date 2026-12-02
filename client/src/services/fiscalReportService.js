@@ -205,6 +205,19 @@ export function computeFiscalSummary({ year = 'ALL', orders = [], expenses = [],
   const operatingDeductionsTotal = Number((toolsTotal + lodgingTotal + insuranceTotal + otherBusinessTotal).toFixed(2));
   personalExcludedTotal = Number(personalExcludedTotal.toFixed(2));
 
+  const personalCategoryMap = new Map();
+  personalItems.forEach((exp) => {
+    const cat = String(exp.category || 'Gasto Personal').trim() || 'Gasto Personal';
+    const amt = Number(exp.amount || 0);
+    if (!personalCategoryMap.has(cat)) {
+      personalCategoryMap.set(cat, { category: cat, count: 0, total: 0 });
+    }
+    const entry = personalCategoryMap.get(cat);
+    entry.count += 1;
+    entry.total = Number((entry.total + amt).toFixed(2));
+  });
+  const personalCategoryBreakdown = Array.from(personalCategoryMap.values()).sort((a, b) => b.total - a.total);
+
   return {
     year,
     yearLabel: year === 'ALL' ? 'Histórico Acumulado' : `Año Fiscal ${year}`,
@@ -237,9 +250,11 @@ export function computeFiscalSummary({ year = 'ALL', orders = [], expenses = [],
     otherBusinessCount,
     operatingDeductionsTotal,
     operatingItems,
-    // Personales Excluidos
+    // Personales Excluidos (Informativo - No deducible IRS)
     personalExcludedTotal,
-    personalExcludedCount: personalItems.length
+    personalExcludedCount: personalItems.length,
+    personalItems,
+    personalCategoryBreakdown
   };
 }
 
@@ -793,4 +808,115 @@ export function downloadOperatingExpensesPdf(fiscal, techName) {
   addFooters(doc, 'Contabilidad XFinity Drop Bury • Reporte de Gastos de Operación Deducibles');
   const suffix = fiscal.year === 'ALL' ? 'Historico' : fiscal.year;
   doc.save(`Gastos_Operacion_Negocio_${suffix}.pdf`);
+}
+
+// -------------------------------------------------------------------------
+// PDF 4: REPORTE INFORMATIVO DE GASTOS PERSONALES (NO DEDUCIBLE IRS)
+// -------------------------------------------------------------------------
+export function downloadPersonalExpensesPdf(fiscal, techName) {
+  const items = Array.isArray(fiscal.personalItems) ? fiscal.personalItems : [];
+  const categories = Array.isArray(fiscal.personalCategoryBreakdown) ? fiscal.personalCategoryBreakdown : [];
+  const topCat = categories[0];
+
+  const { doc, pageHeight, margin, contentWidth, cursorY } = createBasePdf({
+    title: 'Reporte General de Gastos Personales (Informativo)',
+    subtitle: 'Control personal anual · No deducible para impuestos / IRS (excluido de Schedule C)',
+    techName,
+    yearLabel: fiscal.yearLabel
+  });
+
+  let y = cursorY;
+
+  y = drawKpiRow(
+    doc,
+    [
+      { label: 'Total Personal', value: formatCurrency(fiscal.personalExcludedTotal), sub: `${items.length} registros`, rgb: [124, 58, 237] },
+      { label: 'Categorías', value: `${categories.length}`, sub: 'Rubros registrados', rgb: [71, 85, 105] },
+      { label: 'Mayor Rubro', value: topCat ? formatCurrency(topCat.total) : '$0.00', sub: topCat ? topCat.category : 'Sin registros', rgb: [124, 58, 237] },
+      { label: 'Estado Fiscal', value: 'No deducible', sub: 'Uso informativo', rgb: [100, 116, 139] }
+    ],
+    y,
+    margin,
+    contentWidth
+  );
+
+  y = drawSectionHeading(doc, '1. Resumen por Categoría Personal', y, margin, contentWidth);
+
+  const catRows = categories.map((c) => ({
+    cat: c.category,
+    count: `${c.count} reg.`,
+    amount: formatCurrency(c.total)
+  }));
+  if (catRows.length > 0) {
+    catRows.push({
+      _bold: true,
+      cat: 'TOTAL GASTOS PERSONALES DEL PERÍODO',
+      count: `${items.length} reg.`,
+      amount: formatCurrency(fiscal.personalExcludedTotal)
+    });
+  }
+
+  y = drawSimpleTable(doc, {
+    columns: [
+      { key: 'cat', label: 'Categoría Personal', w: 100 },
+      { key: 'count', label: 'Registros', w: 34, align: 'right' },
+      { key: 'amount', label: 'Total USD', w: contentWidth - 134, align: 'right', colorRgb: [124, 58, 237] }
+    ],
+    rows: catRows,
+    startY: y,
+    margin,
+    contentWidth,
+    pageHeight,
+    emptyMessage: 'No hay gastos personales registrados en este período.'
+  });
+
+  if (y > pageHeight - 48) {
+    doc.addPage();
+    y = 18;
+  }
+  y = drawSectionHeading(doc, '2. Detalle Cronológico de Gastos Personales', y, margin, contentWidth);
+
+  const detailRows = items.map((e) => ({
+    date: e.expense_date || e.month_key || '-',
+    category: e.category || 'Personal',
+    description: e.description || e.category || '-',
+    ticket: (e.receipt_photo || e.receipt_data) ? 'Adjunto' : 'Sin foto',
+    amount: formatCurrency(e.amount)
+  }));
+
+  y = drawSimpleTable(doc, {
+    columns: [
+      { key: 'date', label: 'Fecha', w: 24 },
+      { key: 'category', label: 'Categoría', w: 38 },
+      { key: 'description', label: 'Descripción / Detalle', w: 74 },
+      { key: 'ticket', label: 'Ticket', w: 22 },
+      { key: 'amount', label: 'Monto USD', w: contentWidth - 158, align: 'right', colorRgb: [124, 58, 237] }
+    ],
+    rows: detailRows,
+    startY: y,
+    margin,
+    contentWidth,
+    pageHeight,
+    emptyMessage: 'No hay gastos personales registrados en este período.'
+  });
+
+  if (y > pageHeight - 24) {
+    doc.addPage();
+    y = 18;
+  }
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    cleanPdfText(
+      'Nota: Este reporte es únicamente informativo para tu control personal anual. No incluye deducciones fiscales y se mantiene separado de los reportes IRS de negocio.'
+    ),
+    margin,
+    y + 1,
+    { maxWidth: contentWidth }
+  );
+
+  addFooters(doc, 'Contabilidad XFinity Drop Bury • Resumen Informativo de Gastos Personales (No deducible IRS)');
+  const suffix = fiscal.year === 'ALL' ? 'Historico' : fiscal.year;
+  doc.save(`Gastos_Personales_Informativo_${suffix}.pdf`);
 }

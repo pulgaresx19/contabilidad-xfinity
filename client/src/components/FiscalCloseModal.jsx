@@ -1,15 +1,28 @@
 import React, { useState, useEffect } from 'react';
 import {
-  X, FileText, Download, Car, Briefcase, Route,
+  X, FileText, Download, Car, Briefcase, Route, Wallet,
   ChevronDown, ChevronUp, Check, Paperclip, DollarSign, ShieldCheck, Lightbulb, Trash2
 } from 'lucide-react';
 import {
   formatCurrency,
   downloadMileageLogPdf,
   downloadVehicleExpensesPdf,
-  downloadOperatingExpensesPdf
+  downloadOperatingExpensesPdf,
+  downloadPersonalExpensesPdf
 } from '../services/fiscalReportService';
 import { deleteWorkdayLeg, deleteWorkday, deleteWorkdayTrip } from '../services/workdayService';
+
+const SHORT_MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
+function formatShortDayMonth(dateStr) {
+  if (!dateStr) return '';
+  const parts = String(dateStr).split('-');
+  if (parts.length !== 3) return dateStr;
+  const monthIdx = parseInt(parts[1], 10) - 1;
+  const day = parseInt(parts[2], 10);
+  if (monthIdx < 0 || monthIdx > 11 || Number.isNaN(day)) return dateStr;
+  return `${String(day).padStart(2, '0')} ${SHORT_MONTHS[monthIdx]}`;
+}
 
 export default function FiscalCloseModal({
   isOpen,
@@ -22,6 +35,7 @@ export default function FiscalCloseModal({
   const [expandedRow, setExpandedRow] = useState(null); // null | 'mileage' | 'vehicle' | 'operating'
   const [expandedDay, setExpandedDay] = useState(null);
   const [busyLegKey, setBusyLegKey] = useState(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState(null);
   const [downloadedKey, setDownloadedKey] = useState(null);
 
   // Al abrir el modal, las 3 filas inician siempre recogidas (contraídas)
@@ -30,6 +44,7 @@ export default function FiscalCloseModal({
       setExpandedRow(null);
       setExpandedDay(null);
       setBusyLegKey(null);
+      setConfirmDeleteKey(null);
     }
   }, [isOpen]);
 
@@ -276,48 +291,49 @@ export default function FiscalCloseModal({
                           const isDayOpen = expandedDay === w.date;
                           const dayLegs = Array.isArray(w.legs) ? w.legs : [];
                           const dayExtras = Array.isArray(w.extraTrips) ? w.extraTrips : [];
+                          const dayConfirmKey = `day_${w.date}`;
+                          const isConfirmingDay = confirmDeleteKey === dayConfirmKey;
+                          const isBusyDay = busyLegKey === dayConfirmKey;
                           return (
                             <div key={w.date}>
                               <div
-                                onClick={() => setExpandedDay((prev) => (prev === w.date ? null : w.date))}
+                                onClick={() => {
+                                  setConfirmDeleteKey(null);
+                                  setExpandedDay((prev) => (prev === w.date ? null : w.date));
+                                }}
                                 className="grid grid-cols-12 gap-1 px-2.5 py-2 items-center text-slate-300 hover:bg-white/[0.04] cursor-pointer transition"
-                                title="Toca para ver los tramos de este día"
+                                title={`Fecha: ${w.date} · Toca para ver los tramos`}
                               >
-                                <span className="col-span-3 text-white font-medium truncate flex items-center gap-1">
-                                  {isDayOpen ? <ChevronUp className="h-3 w-3 text-cyan-400 shrink-0" /> : <ChevronDown className="h-3 w-3 text-slate-500 shrink-0" />}
-                                  <span className="truncate">{w.date}</span>
+                                <span className="col-span-3 text-white font-medium whitespace-nowrap">
+                                  {formatShortDayMonth(w.date)}
                                 </span>
                                 <span className="col-span-3 text-[10px] text-slate-400 truncate">
                                   {w.start_time ? `${w.start_time}${w.end_time ? ' – ' + w.end_time : ''}` : 'Logística'}
                                 </span>
                                 <span className="col-span-2 text-right text-slate-400">{w.routeMiles.toFixed(1)}</span>
                                 <span className="col-span-2 text-right text-slate-400">{w.extraMiles.toFixed(1)}</span>
-                                <span className="col-span-2 text-right font-semibold text-cyan-300">{w.totalMiles.toFixed(1)}</span>
+                                <span className="col-span-2 flex items-center justify-end gap-1 font-semibold text-cyan-300">
+                                  <span>{w.totalMiles.toFixed(1)}</span>
+                                  {isDayOpen
+                                    ? <ChevronUp className="h-3 w-3 text-cyan-400 shrink-0" />
+                                    : <ChevronDown className="h-3 w-3 text-slate-500 shrink-0" />}
+                                </span>
                               </div>
 
                               {isDayOpen && (
-                                <div className="px-2.5 py-2 bg-[#0b1019] border-t border-white/[0.06] space-y-1.5">
+                                <div className="px-2.5 py-2 bg-[#0b1019] border-t border-white/[0.06] space-y-2">
                                   {(w.start_address || w.end_address) && (
-                                    <div className="text-[9.5px] text-slate-400 flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-white/[0.05]">
-                                      <span className="truncate">
-                                        {w.start_address || 'Punto A'} → {String(w.end_address || 'En curso').replace(/^Punto A:\s*/i, '')}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        disabled={busyLegKey === `day_${w.date}`}
-                                        onClick={async (e) => {
-                                          e.stopPropagation();
-                                          setBusyLegKey(`day_${w.date}`);
-                                          await deleteWorkday(w.date);
-                                          if (onWorkdaysChanged) await onWorkdaysChanged();
-                                          setBusyLegKey(null);
-                                        }}
-                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[9.5px] font-semibold cursor-pointer disabled:opacity-50"
-                                        title="Eliminar toda la jornada de millas de este día"
-                                      >
-                                        <Trash2 className="h-2.5 w-2.5" />
-                                        <span>Borrar día</span>
-                                      </button>
+                                    <div className="text-[9.5px] text-slate-400 space-y-0.5 pb-1.5 border-b border-white/[0.05]">
+                                      <div className="flex items-start gap-1.5">
+                                        <span className="text-cyan-400 font-semibold shrink-0">Salida:</span>
+                                        <span className="text-slate-300 break-words leading-snug">{w.start_address || 'Punto A'}</span>
+                                      </div>
+                                      <div className="flex items-start gap-1.5">
+                                        <span className="text-emerald-400 font-semibold shrink-0">Cierre:</span>
+                                        <span className="text-slate-300 break-words leading-snug">
+                                          {String(w.end_address || 'En curso').replace(/^Punto A:\s*/i, '')}
+                                        </span>
+                                      </div>
                                     </div>
                                   )}
 
@@ -326,53 +342,94 @@ export default function FiscalCloseModal({
                                       Sin tramos individuales guardados para este día.
                                     </p>
                                   ) : (
-                                    <div className="space-y-1">
-                                      {dayLegs.map((leg) => (
-                                        <div
-                                          key={leg.id}
-                                          className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-white/[0.03] border border-white/[0.05] text-[10px]"
-                                        >
-                                          <div className="min-w-0 flex-1">
-                                            <span className="block text-slate-200 truncate">
-                                              {leg.from_label || 'Origen'} → {leg.to_label || 'Destino'}
-                                            </span>
-                                            <span className="text-[9px] text-slate-500">
-                                              {leg.leg_type === 'return' ? 'Regreso' : 'Tramo de ruta'}
-                                              {leg.estimated ? ' · Estimado' : ''}
-                                            </span>
+                                    <div className="space-y-1.5">
+                                      {dayLegs.map((leg) => {
+                                        const legKey = `leg_${leg.id}`;
+                                        const isConfirmingLeg = confirmDeleteKey === legKey;
+                                        const isBusyLeg = busyLegKey === legKey;
+                                        return (
+                                          <div
+                                            key={leg.id}
+                                            className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-white/[0.03] border border-white/[0.05] text-[10px]"
+                                          >
+                                            <div className="min-w-0 flex-1 space-y-0.5">
+                                              <div className="flex items-start gap-1.5">
+                                                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0 mt-1.5" />
+                                                <span className="text-slate-300 break-words leading-snug">
+                                                  {leg.from_label || 'Origen'}
+                                                </span>
+                                              </div>
+                                              <div className="flex items-start gap-1.5">
+                                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 mt-1.5" />
+                                                <span className="text-white font-medium break-words leading-snug">
+                                                  {leg.to_label || 'Destino'}
+                                                </span>
+                                              </div>
+                                              <span className="block text-[9px] text-slate-500 pl-3">
+                                                {leg.leg_type === 'return' ? 'Regreso' : 'Tramo de ruta'}
+                                                {leg.estimated ? ' · Estimado' : ''}
+                                              </span>
+                                            </div>
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                              <span className="font-mono font-semibold text-cyan-300">
+                                                {Number(leg.miles || 0).toFixed(1)} mi
+                                              </span>
+                                              {isConfirmingLeg ? (
+                                                <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                                                  <button
+                                                    type="button"
+                                                    disabled={isBusyLeg}
+                                                    onClick={async () => {
+                                                      setBusyLegKey(legKey);
+                                                      await deleteWorkdayLeg({ date: w.date, legId: leg.id });
+                                                      if (onWorkdaysChanged) await onWorkdaysChanged();
+                                                      setBusyLegKey(null);
+                                                      setConfirmDeleteKey(null);
+                                                    }}
+                                                    className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[9.5px] font-bold cursor-pointer disabled:opacity-50"
+                                                  >
+                                                    {isBusyLeg ? '...' : 'Sí'}
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    disabled={isBusyLeg}
+                                                    onClick={() => setConfirmDeleteKey(null)}
+                                                    className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/15 text-slate-300 text-[9.5px] font-semibold cursor-pointer"
+                                                  >
+                                                    No
+                                                  </button>
+                                                </div>
+                                              ) : (
+                                                <button
+                                                  type="button"
+                                                  disabled={isBusyLeg}
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setConfirmDeleteKey(legKey);
+                                                  }}
+                                                  className="p-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 cursor-pointer disabled:opacity-50"
+                                                  title="Eliminar este tramo"
+                                                >
+                                                  <Trash2 className="h-3 w-3" />
+                                                </button>
+                                              )}
+                                            </div>
                                           </div>
-                                          <div className="flex items-center gap-1.5 shrink-0">
-                                            <span className="font-mono font-semibold text-cyan-300">
-                                              {Number(leg.miles || 0).toFixed(1)} mi
-                                            </span>
-                                            <button
-                                              type="button"
-                                              disabled={busyLegKey === `leg_${leg.id}`}
-                                              onClick={async (e) => {
-                                                e.stopPropagation();
-                                                setBusyLegKey(`leg_${leg.id}`);
-                                                await deleteWorkdayLeg({ date: w.date, legId: leg.id });
-                                                if (onWorkdaysChanged) await onWorkdaysChanged();
-                                                setBusyLegKey(null);
-                                              }}
-                                              className="p-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 cursor-pointer disabled:opacity-50"
-                                              title="Eliminar este tramo"
-                                            >
-                                              <Trash2 className="h-3 w-3" />
-                                            </button>
-                                          </div>
-                                        </div>
-                                      ))}
+                                        );
+                                      })}
 
                                       {dayExtras.map((trip, idx) => {
                                         const tripKey = trip.id ? String(trip.id) : `idx_${idx}`;
+                                        const tripConfirmKey = `trip_${tripKey}`;
+                                        const isConfirmingTrip = confirmDeleteKey === tripConfirmKey;
+                                        const isBusyTrip = busyLegKey === tripConfirmKey;
                                         return (
                                           <div
                                             key={tripKey}
-                                            className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-emerald-500/[0.05] border border-emerald-500/20 text-[10px]"
+                                            className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-emerald-500/[0.05] border border-emerald-500/20 text-[10px]"
                                           >
                                             <div className="min-w-0 flex-1">
-                                              <span className="block text-emerald-200 truncate">
+                                              <span className="block text-emerald-200 break-words leading-snug">
                                                 📦 {trip.destination || 'Viaje extra'}
                                               </span>
                                               <span className="text-[9px] text-slate-500 truncate block">
@@ -383,27 +440,98 @@ export default function FiscalCloseModal({
                                               <span className="font-mono font-semibold text-emerald-300">
                                                 {Number(trip.miles || 0).toFixed(1)} mi
                                               </span>
-                                              <button
-                                                type="button"
-                                                disabled={busyLegKey === `trip_${tripKey}`}
-                                                onClick={async (e) => {
-                                                  e.stopPropagation();
-                                                  setBusyLegKey(`trip_${tripKey}`);
-                                                  await deleteWorkdayTrip({ date: w.date, tripId: tripKey });
-                                                  if (onWorkdaysChanged) await onWorkdaysChanged();
-                                                  setBusyLegKey(null);
-                                                }}
-                                                className="p-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 cursor-pointer disabled:opacity-50"
-                                                title="Eliminar viaje extra"
-                                              >
-                                                <Trash2 className="h-3 w-3" />
-                                              </button>
+                                              {isConfirmingTrip ? (
+                                                <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                                                  <button
+                                                    type="button"
+                                                    disabled={isBusyTrip}
+                                                    onClick={async () => {
+                                                      setBusyLegKey(tripConfirmKey);
+                                                      await deleteWorkdayTrip({ date: w.date, tripId: tripKey });
+                                                      if (onWorkdaysChanged) await onWorkdaysChanged();
+                                                      setBusyLegKey(null);
+                                                      setConfirmDeleteKey(null);
+                                                    }}
+                                                    className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[9.5px] font-bold cursor-pointer disabled:opacity-50"
+                                                  >
+                                                    {isBusyTrip ? '...' : 'Sí'}
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    disabled={isBusyTrip}
+                                                    onClick={() => setConfirmDeleteKey(null)}
+                                                    className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/15 text-slate-300 text-[9.5px] font-semibold cursor-pointer"
+                                                  >
+                                                    No
+                                                  </button>
+                                                </div>
+                                              ) : (
+                                                <button
+                                                  type="button"
+                                                  disabled={isBusyTrip}
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setConfirmDeleteKey(tripConfirmKey);
+                                                  }}
+                                                  className="p-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 cursor-pointer disabled:opacity-50"
+                                                  title="Eliminar viaje extra"
+                                                >
+                                                  <Trash2 className="h-3 w-3" />
+                                                </button>
+                                              )}
                                             </div>
                                           </div>
                                         );
                                       })}
                                     </div>
                                   )}
+
+                                  {/* Borrar día completo (al final de la fila expandida, con confirmación) */}
+                                  <div className="flex items-center justify-end pt-1.5 border-t border-white/[0.05]">
+                                    {isConfirmingDay ? (
+                                      <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                        <span className="text-[9.5px] text-rose-300 font-semibold">
+                                          ¿Borrar todo el día {formatShortDayMonth(w.date)}?
+                                        </span>
+                                        <button
+                                          type="button"
+                                          disabled={isBusyDay}
+                                          onClick={async () => {
+                                            setBusyLegKey(dayConfirmKey);
+                                            await deleteWorkday(w.date);
+                                            if (onWorkdaysChanged) await onWorkdaysChanged();
+                                            setBusyLegKey(null);
+                                            setConfirmDeleteKey(null);
+                                          }}
+                                          className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[9.5px] font-bold cursor-pointer disabled:opacity-50"
+                                        >
+                                          {isBusyDay ? 'Borrando...' : 'Sí, borrar'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isBusyDay}
+                                          onClick={() => setConfirmDeleteKey(null)}
+                                          className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-slate-300 text-[9.5px] font-semibold cursor-pointer"
+                                        >
+                                          No
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={isBusyDay}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setConfirmDeleteKey(dayConfirmKey);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[9.5px] font-semibold cursor-pointer disabled:opacity-50"
+                                        title="Eliminar toda la jornada de millas de este día"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                        <span>Borrar día</span>
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                               )}
                             </div>
@@ -699,6 +827,121 @@ export default function FiscalCloseModal({
                             <span className="text-[10px] text-slate-500 block">{exp.category}</span>
                           </div>
                           <span className="font-semibold text-indigo-300 tabular-nums shrink-0">
+                            {formatCurrency(exp.amount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 3D. REPORTE 4: GASTOS PERSONALES */}
+          <div
+            className={`rounded-2xl border transition-all overflow-hidden ${
+              expandedRow === 'personal'
+                ? 'bg-[#141d2a] border-violet-400/45 shadow-md shadow-violet-950/30'
+                : 'bg-[#131b26] border-white/10 hover:border-violet-400/30'
+            }`}
+          >
+            <div
+              onClick={() => toggleRow('personal')}
+              className="p-3 flex items-center justify-between gap-2.5 cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <div className="w-8 h-8 rounded-xl bg-violet-500/15 border border-violet-400/30 flex items-center justify-center text-violet-300 shrink-0">
+                  <Wallet className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <span className="text-[12.5px] font-semibold text-white block truncate leading-snug">
+                    Gastos personales
+                  </span>
+                  <span className="text-[10.5px] text-slate-400 block truncate">
+                    Desglose de renta, hogar y gastos personales
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={(e) => triggerDownload(e, 'personal', downloadPersonalExpensesPdf)}
+                  className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-semibold border transition active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 ${
+                    downloadedKey === 'personal'
+                      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                      : 'bg-violet-500/10 hover:bg-violet-500/20 border-violet-400/30 text-violet-200'
+                  }`}
+                  title="Descargar Gastos personales en PDF"
+                >
+                  {downloadedKey === 'personal' ? <Check className="h-3 w-3" /> : <Download className="h-3 w-3 text-violet-400" />}
+                  <span>PDF</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleRow('personal');
+                  }}
+                  className="w-7 h-7 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-slate-400 hover:text-white transition cursor-pointer"
+                  title={expandedRow === 'personal' ? 'Contraer detalle' : 'Expandir desglose personal'}
+                >
+                  {expandedRow === 'personal' ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            {expandedRow === 'personal' && (
+              <div className="px-3 pb-3 pt-2.5 border-t border-white/10 bg-[#0b1018] space-y-3 animate-fade-in">
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-medium text-slate-300">
+                    Resumen por categoría personal
+                  </span>
+                  <div className="rounded-xl border border-white/10 overflow-hidden divide-y divide-white/[0.05] text-[11px]">
+                    {(fiscal.personalCategoryBreakdown || []).map((c) => (
+                      <div key={c.category} className="px-2.5 py-2 flex items-center justify-between gap-2">
+                        <span className="text-slate-300 truncate">{c.category} ({c.count})</span>
+                        <span className="font-semibold text-white tabular-nums shrink-0">{formatCurrency(c.total)}</span>
+                      </div>
+                    ))}
+                    <div className="px-2.5 py-2 bg-[#121a26] flex items-center justify-between font-bold">
+                      <span className="text-slate-300">Total gastos personales</span>
+                      <span className="text-violet-300 tabular-nums">{formatCurrency(fiscal.personalExcludedTotal)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-slate-300">
+                    <span>Detalle de gastos personales</span>
+                    <span className="text-[10.5px] text-slate-500 tabular-nums">
+                      {fiscal.personalExcludedCount} {fiscal.personalExcludedCount === 1 ? 'registro' : 'registros'}
+                    </span>
+                  </div>
+                  {(fiscal.personalItems || []).length === 0 ? (
+                    <div className="py-3.5 px-3 rounded-xl bg-white/[0.02] border border-white/[0.06] text-center text-[11px] text-slate-500">
+                      No hay gastos personales registrados en este período.
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-white/10 overflow-hidden max-h-44 overflow-y-auto sleek-scroll divide-y divide-white/[0.05]">
+                      {(fiscal.personalItems || []).map((exp, idx) => (
+                        <div key={exp.id || idx} className="px-2.5 py-2 flex items-center justify-between gap-2 text-[10.5px]">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-slate-400 tabular-nums shrink-0">{exp.expense_date || exp.month_key}</span>
+                              <span className="font-medium text-white truncate">
+                                {exp.description || exp.category || 'Gasto personal'}
+                              </span>
+                              {(exp.receipt_photo || exp.receipt_data) && (
+                                <Paperclip className="h-3 w-3 text-violet-400 shrink-0" title="Con ticket adjunto" />
+                              )}
+                            </div>
+                            <span className="text-[10px] text-slate-500 block">{exp.category || 'Personal'}</span>
+                          </div>
+                          <span className="font-semibold text-violet-300 tabular-nums shrink-0">
                             {formatCurrency(exp.amount)}
                           </span>
                         </div>
