@@ -348,6 +348,16 @@ export function initApiAdapter() {
           return jsonResponse({ ok: true, date: dateParam });
         }
 
+        const dayMatch = cleanUrl.match(/^\/api\/days\/([^/]+)$/);
+        if (dayMatch && method === 'DELETE') {
+          const dateParam = decodeURIComponent(dayMatch[1]);
+          const resLocal = await localDb.deleteDayLocal(dateParam);
+          if (originalFetch) {
+            try { await originalFetch(cleanUrl, init).catch(() => {}); } catch (_) {}
+          }
+          return jsonResponse(resLocal);
+        }
+
         if (cleanUrl === '/api/workdays/close' && method === 'POST') {
           const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
           const existing = (await localDb.getWorkdayByDateLocal(body.date)) || {};
@@ -680,8 +690,42 @@ export function initApiAdapter() {
               try { forwardToServer().catch(() => {}); } catch (e) {}
               return jsonResponse(updated);
             } else if (method === 'DELETE') {
+              const targetOrder = await localDb.getOrderById(orderId);
+              const targetDate = targetOrder?.work_date ? String(targetOrder.work_date).slice(0, 10) : null;
               await getServerSyncUrl();
               await localDb.deleteOrder(orderId);
+
+              // Si ya no quedan trabajos ese día, limpiar la jornada fantasma en IndexedDB también
+              if (targetDate) {
+                try {
+                  const all = await localDb.getOrders();
+                  const rem = all.filter((o) => String(o.work_date || '').slice(0, 10) === targetDate);
+                  if (rem.length === 0) {
+                    const wd = await localDb.getWorkdayByDateLocal(targetDate);
+                    if (wd) {
+                      let extraTrips = [];
+                      try { extraTrips = typeof wd.extra_trips === 'string' ? JSON.parse(wd.extra_trips) : (wd.extra_trips || []); } catch (_) { extraTrips = []; }
+                      if (!Array.isArray(extraTrips) || extraTrips.length === 0) {
+                        await localDb.deleteWorkdayLocal(targetDate);
+                        window.dispatchEvent(new CustomEvent('xfinity-workday-updated', { detail: { date: targetDate, workday: { date: targetDate, status: 'none', legs: [], total_miles: 0 } } }));
+                      } else {
+                        const extraM = Number(wd.extra_miles) || 0;
+                        const cleanedWd = {
+                          ...wd,
+                          start_time: null, end_time: null,
+                          start_latitude: null, start_longitude: null, start_address: null,
+                          end_latitude: null, end_longitude: null, end_address: null,
+                          drive_miles: 0, return_miles: 0, total_minutes: 0, total_miles: extraM,
+                          legs: []
+                        };
+                        await localDb.saveWorkdayLocal(cleanedWd);
+                        window.dispatchEvent(new CustomEvent('xfinity-workday-updated', { detail: { date: targetDate, workday: cleanedWd } }));
+                      }
+                    }
+                  }
+                } catch (_) {}
+              }
+
               try {
                 {
                   await forwardToServer();

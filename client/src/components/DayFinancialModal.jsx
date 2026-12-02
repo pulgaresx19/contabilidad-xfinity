@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { formatDateFriendly, getLocalDateStr } from '../utils/dateUtils';
 import { formatCableType, getBoreInfo } from '../utils/remarkUtils';
-import { getWorkday, deleteWorkdayTrip, calculateMinutesBetween, formatWorkdayHours } from '../services/workdayService';
+import { getWorkday, deleteWorkdayTrip, deleteWorkday, clearEntireDay, calculateMinutesBetween, formatWorkdayHours } from '../services/workdayService';
 import AddExtraTripModal from './AddExtraTripModal';
 import EmptyStateCard from './EmptyStateCard';
 
@@ -25,7 +25,8 @@ export default function DayFinancialModal({
   localSharedMap = {},
   workday = null,
   isMileageEnabled = false,
-  onWorkdayUpdated
+  onWorkdayUpdated,
+  onDayCleared
 }) {
   const [filter, setFilter] = useState('all'); // 'all' | 'completed' | 'pending' | 'cancelled'
   const [internalMileageEnabled, setInternalMileageEnabled] = useState(isMileageEnabled);
@@ -36,6 +37,8 @@ export default function DayFinancialModal({
   const [showTripsReport, setShowTripsReport] = useState(false);
   const [confirmDeleteTripId, setConfirmDeleteTripId] = useState(null);
   const [deletingTripId, setDeletingTripId] = useState(null);
+  const [showClearDayConfirm, setShowClearDayConfirm] = useState(false);
+  const [clearingDayMode, setClearingDayMode] = useState(null); // null | 'workday' | 'all'
   const [, setLiveTick] = useState(0);
 
   // Siempre que se abra el modal, inicia enfocado en Todos los trabajos
@@ -44,6 +47,8 @@ export default function DayFinancialModal({
       setFilter('all');
       setShowTripsReport(false);
       setConfirmDeleteTripId(null);
+      setShowClearDayConfirm(false);
+      setClearingDayMode(null);
     }
   }, [isOpen]);
 
@@ -653,15 +658,125 @@ export default function DayFinancialModal({
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition active:scale-95 cursor-pointer border border-white/10 shadow-sm"
-          >
-            Cerrar
-          </button>
+          {(orders.length > 0 || isInProgress || isCompleted || extraTrips.length > 0) && (
+            <button
+              type="button"
+              onClick={() => setShowClearDayConfirm(true)}
+              className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/25 text-xs font-semibold transition active:scale-95 cursor-pointer inline-flex items-center gap-1.5"
+              title="Reiniciar jornada o vaciar los registros de este día"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Limpiar día</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* MICRO-CONFIRMACIÓN: LIMPIAR DÍA (Solo jornada vs Todo el día) */}
+      {showClearDayConfirm && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in"
+          onClick={() => !clearingDayMode && setShowClearDayConfirm(false)}
+        >
+          <div
+            className="bg-[#101724] border border-rose-500/35 rounded-3xl w-full max-w-xs p-5 shadow-2xl text-white space-y-3.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400 shrink-0">
+                  <Trash2 className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-black text-white">Limpiar este día</h4>
+                  <p className="text-[10.5px] text-slate-400">{formatDateFriendly(activeDate)}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(clearingDayMode)}
+                onClick={() => setShowClearDayConfirm(false)}
+                className="w-7 h-7 rounded-full bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <p className="text-[11.5px] text-slate-300 leading-relaxed">
+              Elige qué deseas limpiar únicamente del <span className="text-white font-semibold">{formatDateFriendly(activeDate)}</span> (tus demás días no se tocarán):
+            </p>
+
+            <div className="space-y-2">
+              {(isInProgress || isCompleted || extraTrips.length > 0) && (
+                <button
+                  type="button"
+                  disabled={Boolean(clearingDayMode)}
+                  onClick={async () => {
+                    setClearingDayMode('workday');
+                    try {
+                      const ok = await deleteWorkday(activeDate);
+                      if (ok) {
+                        const emptyWd = { date: activeDate, status: 'none', legs: [], extra_trips: '[]', total_miles: 0 };
+                        setInternalWorkday(emptyWd);
+                        if (onWorkdayUpdated) onWorkdayUpdated(emptyWd);
+                        setShowClearDayConfirm(false);
+                      }
+                    } finally {
+                      setClearingDayMode(null);
+                    }
+                  }}
+                  className="w-full p-2.5 rounded-2xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-left transition cursor-pointer disabled:opacity-50"
+                >
+                  <span className="block text-xs font-bold text-amber-300">
+                    {clearingDayMode === 'workday' ? 'Reiniciando horas y millas...' : 'Solo reiniciar horas y millas'}
+                  </span>
+                  <span className="block text-[10px] text-slate-400 mt-0.5">
+                    Limpia el reloj laboral, millas y tramos, pero conserva los {orders.length} trabajos.
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={Boolean(clearingDayMode)}
+                onClick={async () => {
+                  setClearingDayMode('all');
+                  try {
+                    const res = await clearEntireDay(activeDate);
+                    if (res) {
+                      const emptyWd = { date: activeDate, status: 'none', legs: [], extra_trips: '[]', total_miles: 0 };
+                      setInternalWorkday(emptyWd);
+                      if (onWorkdayUpdated) onWorkdayUpdated(emptyWd);
+                      if (onDayCleared) onDayCleared(activeDate);
+                      setShowClearDayConfirm(false);
+                      onClose();
+                    }
+                  } finally {
+                    setClearingDayMode(null);
+                  }
+                }}
+                className="w-full p-2.5 rounded-2xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-left transition cursor-pointer disabled:opacity-50"
+              >
+                <span className="block text-xs font-bold text-rose-300">
+                  {clearingDayMode === 'all' ? 'Vaciando todo el día...' : 'Vaciar todo este día'}
+                </span>
+                <span className="block text-[10px] text-slate-400 mt-0.5">
+                  Elimina {orders.length} {orders.length === 1 ? 'trabajo' : 'trabajos'}, sus fotos, horas y millas de esta fecha.
+                </span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={Boolean(clearingDayMode)}
+              onClick={() => setShowClearDayConfirm(false)}
+              className="w-full py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold transition cursor-pointer"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* MODAL REUTILIZABLE: AÑADIR VIAJE EXTRA / LOGÍSTICA / MATERIAL */}
       <AddExtraTripModal

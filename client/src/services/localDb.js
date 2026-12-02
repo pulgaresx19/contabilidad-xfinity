@@ -1710,6 +1710,17 @@ export async function deleteWorkdayLocal(dateStr) {
   });
 }
 
+export async function deleteDayLocal(dateStr) {
+  if (!dateStr) return { ok: false, deletedOrders: 0 };
+  const allOrders = await getOrders();
+  const dayOrders = allOrders.filter((o) => String(o.work_date || '').slice(0, 10) === String(dateStr).slice(0, 10));
+  for (const ord of dayOrders) {
+    await deleteOrder(ord.id);
+  }
+  await deleteWorkdayLocal(dateStr);
+  return { ok: true, date: dateStr, deletedOrders: dayOrders.length };
+}
+
 export async function adjustWorkdayLocal(body = {}) {
   const dateStr = body.date || getLocalTodayStr();
   const existing = (await getWorkdayByDateLocal(dateStr)) || { date: dateStr };

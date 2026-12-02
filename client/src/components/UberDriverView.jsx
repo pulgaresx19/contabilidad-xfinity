@@ -4436,6 +4436,9 @@ export default function UberDriverView({
         onWorkdayUpdated={(updated) => {
           if (updated) setWorkday(updated);
         }}
+        onDayCleared={() => {
+          if (onOrderUpdated) onOrderUpdated();
+        }}
       />
 
       {/* 8. MICRO-MODAL INICIO DE JORNADA (PASO 1) */}

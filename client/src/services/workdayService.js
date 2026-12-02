@@ -300,6 +300,24 @@ export async function deleteWorkday(date) {
   return false;
 }
 
+export async function clearEntireDay(date) {
+  try {
+    const res = await fetch(`/api/days/${encodeURIComponent(date)}`, {
+      method: 'DELETE'
+    });
+    if (res.ok) {
+      const emptyWd = { date, status: 'none', legs: [], extra_trips: '[]', total_miles: 0 };
+      try {
+        window.dispatchEvent(new CustomEvent('xfinity-workday-updated', { detail: { date, workday: emptyWd } }));
+      } catch (_) {}
+      return await res.json();
+    }
+  } catch (err) {
+    console.error('Error clearing entire day:', err);
+  }
+  return null;
+}
+
 /**
  * Calcula las millas reales IRS (Punto A -> paradas visitadas -> destino final) y cierra la jornada.
  */

@@ -1251,6 +1251,35 @@ app.delete('/api/orders/:id', (req, res) => {
     }
     db.prepare('DELETE FROM job_photos WHERE work_order_id = ?').run(realId);
     db.prepare('DELETE FROM work_orders WHERE id = ?').run(realId);
+
+    // Si ya no quedan trabajos ese día, limpiar la jornada fantasma (conservando viajes extra si los hubiera)
+    if (order.work_date) {
+      const rem = db.prepare('SELECT COUNT(*) AS cnt FROM work_orders WHERE work_date = ?').get(order.work_date);
+      if ((rem?.cnt || 0) === 0) {
+        const wd = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(order.work_date);
+        if (wd) {
+          let extraTrips = [];
+          try { extraTrips = wd.extra_trips ? JSON.parse(wd.extra_trips) : []; } catch (_) { extraTrips = []; }
+          if (!Array.isArray(extraTrips) || extraTrips.length === 0) {
+            db.prepare('DELETE FROM workday_legs WHERE work_date = ?').run(order.work_date);
+            db.prepare('DELETE FROM daily_workdays WHERE date = ?').run(order.work_date);
+          } else {
+            db.prepare("DELETE FROM workday_legs WHERE work_date = ? AND leg_type IN ('route','return')").run(order.work_date);
+            const extraM = Number(wd.extra_miles) || 0;
+            db.prepare(`
+              UPDATE daily_workdays SET
+                start_time = NULL, end_time = NULL,
+                start_latitude = NULL, start_longitude = NULL, start_address = NULL,
+                end_latitude = NULL, end_longitude = NULL, end_address = NULL,
+                drive_miles = 0, return_miles = 0, total_minutes = 0, total_miles = ?,
+                updated_at = CURRENT_TIMESTAMP
+              WHERE date = ?
+            `).run(extraM, order.work_date);
+          }
+        }
+      }
+    }
+
     res.json({ success: true, message: 'Orden eliminada' });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -2485,6 +2514,37 @@ app.delete('/api/workdays/:date', (req, res) => {
     res.json({ ok: true, date });
   } catch (error) {
     console.error('Error deleting workday:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Eliminar un día completo (órdenes, fotos, jornada y tramos de esa fecha únicamente)
+app.delete('/api/days/:date', (req, res) => {
+  try {
+    const { date } = req.params;
+    if (!date) return res.status(400).json({ error: 'La fecha es obligatoria' });
+
+    const dayOrders = db.prepare('SELECT id FROM work_orders WHERE work_date = ?').all(date) || [];
+    for (const ord of dayOrders) {
+      const photos = db.prepare('SELECT filename FROM job_photos WHERE work_order_id = ?').all(ord.id) || [];
+      for (const p of photos) {
+        if (p.filename) safeUnlinkInUploads(p.filename);
+      }
+    }
+
+    const tx = db.transaction(() => {
+      for (const ord of dayOrders) {
+        db.prepare('DELETE FROM job_photos WHERE work_order_id = ?').run(ord.id);
+      }
+      db.prepare('DELETE FROM work_orders WHERE work_date = ?').run(date);
+      db.prepare('DELETE FROM workday_legs WHERE work_date = ?').run(date);
+      db.prepare('DELETE FROM daily_workdays WHERE date = ?').run(date);
+    });
+    tx();
+
+    res.json({ ok: true, date, deletedOrders: dayOrders.length });
+  } catch (error) {
+    console.error('Error deleting day:', error);
     res.status(500).json({ error: error.message });
   }
 });
