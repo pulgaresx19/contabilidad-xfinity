@@ -267,6 +267,18 @@ export function getOrderFieldBadges(order) {
     });
   }
 
+  // 4b. DIRECT BURY (Entierro directo sin conduit - Código 873)
+  if (order.is_direct_bury === 1 || order.is_direct_bury === true) {
+    badges.push({
+      key: 'direct-bury',
+      type: 'direct_bury',
+      icon: '⛏️',
+      text: 'Direct Bury (Sin conduit)',
+      tooltip: 'Entierro directo sin conduit (Código 873)',
+      className: 'bg-teal-500/20 text-teal-300 border-teal-500/40 font-semibold'
+    });
+  }
+
   // 5. NOTA HUMANA REAL (Limpia)
   if (order.raw_notes && typeof order.raw_notes === 'string') {
     const cleanedNotes = cleanRawNotes(order.raw_notes);
@@ -388,6 +400,11 @@ export function getOrderRemark(order) {
     parts.push('⚡ Cable Temporal');
   }
 
+  // 4b. DIRECT BURY (Sin conduit - Código 873)
+  if (order.is_direct_bury === 1 || order.is_direct_bury === true) {
+    parts.push('⛏️ Direct Bury (Sin conduit)');
+  }
+
   // 5. OBSERVACIÓN HUMANA LIMPIA (Al final de las especificaciones)
   if (order.raw_notes && typeof order.raw_notes === 'string') {
     const cleanedNotes = cleanRawNotes(order.raw_notes);
@@ -408,6 +425,21 @@ export function getOrderRemark(order) {
  * patrones de deducción de la IA y recomendaciones operativas de campo para cada badge.
  */
 export const BADGE_DEFINITIONS = {
+  'direct-bury': {
+    key: 'direct-bury',
+    icon: '⛏️',
+    title: 'Direct Bury (Sin conduit)',
+    dispatchCode: 'Código 873 • Entierro Directo',
+    category: 'Tipo de Instalación',
+    colorClasses: {
+      badge: 'bg-teal-500/20 text-teal-300 border-teal-500/40',
+      glow: 'shadow-teal-500/20',
+      accent: 'text-teal-400'
+    },
+    aiPattern: 'is_direct_bury = true o código de pago 873',
+    description: 'El cable (Coax o Fibra) se entierra directamente en el terreno sin utilizar tubería/conduit.',
+    fieldTips: 'Entierra la línea directamente a la profundidad reglamentaria sin instalar conduit. La tarifa base corresponde al código 873.'
+  },
   'priority-red': {
     key: 'priority-red',
     icon: '🔴',

@@ -229,6 +229,10 @@ export function initApiAdapter() {
           const existing = (await localDb.getWorkdayByDateLocal(body.date)) || {};
 
           const existingExtra = Number(existing.extra_miles) || 0;
+          const preservedRouteLegs = Array.isArray(existing.legs)
+            ? existing.legs.filter((l) => l.leg_type === 'route')
+            : [];
+          const preservedDriveMiles = Number(preservedRouteLegs.reduce((s, l) => s + (Number(l.miles) || 0), 0).toFixed(1));
           const workdayRecord = {
             ...existing,
             date: body.date,
@@ -240,20 +244,108 @@ export function initApiAdapter() {
             end_latitude: null,
             end_longitude: null,
             end_address: null,
-            drive_miles: 0,
+            drive_miles: preservedDriveMiles,
             return_miles: 0,
             return_minutes: 0,
+            legs: preservedRouteLegs,
             status: 'in_progress',
             extra_miles: existingExtra,
-            total_miles: existingExtra,
+            total_miles: Number((preservedDriveMiles + existingExtra).toFixed(1)),
             total_minutes: 0
           };
           await localDb.saveWorkdayLocal(workdayRecord);
 
           if (originalFetch) {
-            try { originalFetch(cleanUrl, init).catch(() => {}); } catch (_) {}
+            try {
+              const res = await originalFetch(cleanUrl, init);
+              if (res.ok) {
+                const srv = await res.json();
+                await localDb.saveWorkdayLocal(srv);
+                return jsonResponse(srv);
+              }
+            } catch (_) {}
           }
           return jsonResponse(workdayRecord);
+        }
+
+        if (cleanUrl === '/api/workdays/legs/sync' && method === 'POST') {
+          const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
+          const existing = (await localDb.getWorkdayByDateLocal(body.date)) || { date: body.date, status: 'in_progress' };
+          const incomingLegs = Array.isArray(body.legs) ? body.legs : [];
+          const routeLegs = incomingLegs.map((l, idx) => ({
+            ...l,
+            id: l.id || `local_${body.date}_${idx + 1}`,
+            work_date: body.date,
+            seq: idx + 1,
+            leg_type: 'route'
+          }));
+          const returnLegs = Array.isArray(existing.legs) ? existing.legs.filter((l) => l.leg_type === 'return') : [];
+          const driveMiles = Number(routeLegs.reduce((s, l) => s + (Number(l.miles) || 0), 0).toFixed(1));
+          const returnMiles = Number(returnLegs.reduce((s, l) => s + (Number(l.miles) || 0), 0).toFixed(1));
+          const extraMiles = Number(existing.extra_miles) || 0;
+          const localUpdated = {
+            ...existing,
+            legs: [...routeLegs, ...returnLegs],
+            drive_miles: driveMiles,
+            return_miles: returnMiles,
+            total_miles: Number((driveMiles + returnMiles + extraMiles).toFixed(1))
+          };
+          await localDb.saveWorkdayLocal(localUpdated);
+
+          if (originalFetch) {
+            try {
+              const res = await originalFetch(cleanUrl, init);
+              if (res.ok) {
+                const srv = await res.json();
+                await localDb.saveWorkdayLocal(srv);
+                return jsonResponse(srv);
+              }
+            } catch (_) {}
+          }
+          return jsonResponse(localUpdated);
+        }
+
+        const deleteLegMatch = cleanUrl.match(/^\/api\/workdays\/leg\/([^/]+)\/([^/]+)$/);
+        if (deleteLegMatch && method === 'DELETE') {
+          const dateParam = decodeURIComponent(deleteLegMatch[1]);
+          const legIdParam = decodeURIComponent(deleteLegMatch[2]);
+          const existing = await localDb.getWorkdayByDateLocal(dateParam);
+          let localUpdated = existing || { date: dateParam, status: 'none', legs: [] };
+          if (existing) {
+            const nextLegs = (existing.legs || []).filter((l) => String(l.id) !== String(legIdParam));
+            const driveMiles = Number(nextLegs.filter((l) => l.leg_type === 'route').reduce((s, l) => s + (Number(l.miles) || 0), 0).toFixed(1));
+            const returnMiles = Number(nextLegs.filter((l) => l.leg_type === 'return').reduce((s, l) => s + (Number(l.miles) || 0), 0).toFixed(1));
+            const extraMiles = Number(existing.extra_miles) || 0;
+            localUpdated = {
+              ...existing,
+              legs: nextLegs,
+              drive_miles: driveMiles,
+              return_miles: returnMiles,
+              total_miles: Number((driveMiles + returnMiles + extraMiles).toFixed(1))
+            };
+            await localDb.saveWorkdayLocal(localUpdated);
+          }
+
+          if (originalFetch) {
+            try {
+              const res = await originalFetch(cleanUrl, init);
+              if (res.ok) {
+                const srv = await res.json();
+                await localDb.saveWorkdayLocal(srv);
+                return jsonResponse(srv);
+              }
+            } catch (_) {}
+          }
+          return jsonResponse(localUpdated);
+        }
+
+        if (workdayMatch && method === 'DELETE') {
+          const dateParam = decodeURIComponent(workdayMatch[1]);
+          await localDb.deleteWorkdayLocal(dateParam);
+          if (originalFetch) {
+            try { await originalFetch(cleanUrl, init).catch(() => {}); } catch (_) {}
+          }
+          return jsonResponse({ ok: true, date: dateParam });
         }
 
         if (cleanUrl === '/api/workdays/close' && method === 'POST') {
@@ -266,9 +358,28 @@ export function initApiAdapter() {
           const baseRouteMiles = (driveM > 0 || returnM > 0) ? (driveM + returnM) : (Number(body.total_miles) || 0);
           const finalTotalMiles = Number((baseRouteMiles + existingExtra).toFixed(1));
 
+          const routeLegs = Array.isArray(body.route_legs)
+            ? body.route_legs.map((l, idx) => ({ ...l, id: l.id || `local_${body.date}_${idx + 1}`, leg_type: 'route' }))
+            : (Array.isArray(existing.legs) ? existing.legs.filter((l) => l.leg_type === 'route') : []);
+          const nextLegs = [...routeLegs];
+          if (returnM > 0 || body.return_leg || body.end_address) {
+            nextLegs.push({
+              id: `local_ret_${body.date}`,
+              work_date: body.date,
+              seq: routeLegs.length + 1,
+              leg_type: 'return',
+              from_label: body.return_leg?.from_label || 'Última parada',
+              to_label: body.return_leg?.to_label || body.end_address || 'Punto A',
+              miles: returnM,
+              minutes: Number(body.return_minutes) || 0,
+              estimated: body.return_leg?.estimated ? 1 : 0
+            });
+          }
+
           const closedRecord = {
             ...existing,
             ...body,
+            legs: nextLegs,
             extra_miles: existingExtra,
             total_miles: finalTotalMiles,
             status: 'completed'
@@ -276,7 +387,14 @@ export function initApiAdapter() {
           await localDb.saveWorkdayLocal(closedRecord);
 
           if (originalFetch) {
-            try { originalFetch(cleanUrl, init).catch(() => {}); } catch (_) {}
+            try {
+              const res = await originalFetch(cleanUrl, init);
+              if (res.ok) {
+                const srv = await res.json();
+                await localDb.saveWorkdayLocal(srv);
+                return jsonResponse(srv);
+              }
+            } catch (_) {}
           }
           return jsonResponse(closedRecord);
         }

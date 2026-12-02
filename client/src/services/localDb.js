@@ -1695,6 +1695,21 @@ export async function saveWorkdayLocal(record) {
   });
 }
 
+export async function deleteWorkdayLocal(dateStr) {
+  if (!dateStr) return false;
+  const db = await getDb();
+  return new Promise((resolve, reject) => {
+    try {
+      const tx = db.transaction('daily_workdays', 'readwrite');
+      tx.objectStore('daily_workdays').delete(dateStr);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
 export async function adjustWorkdayLocal(body = {}) {
   const dateStr = body.date || getLocalTodayStr();
   const existing = (await getWorkdayByDateLocal(dateStr)) || { date: dateStr };

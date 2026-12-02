@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   X, FileText, Download, Car, Briefcase, Route,
-  ChevronDown, ChevronUp, Check, Paperclip, DollarSign, ShieldCheck, Lightbulb
+  ChevronDown, ChevronUp, Check, Paperclip, DollarSign, ShieldCheck, Lightbulb, Trash2
 } from 'lucide-react';
 import {
   formatCurrency,
@@ -9,21 +9,27 @@ import {
   downloadVehicleExpensesPdf,
   downloadOperatingExpensesPdf
 } from '../services/fiscalReportService';
+import { deleteWorkdayLeg, deleteWorkday, deleteWorkdayTrip } from '../services/workdayService';
 
 export default function FiscalCloseModal({
   isOpen,
   onClose,
   fiscal,
   loading = false,
-  techName = 'Técnico Xfinity'
+  techName = 'Técnico Xfinity',
+  onWorkdaysChanged
 }) {
   const [expandedRow, setExpandedRow] = useState(null); // null | 'mileage' | 'vehicle' | 'operating'
+  const [expandedDay, setExpandedDay] = useState(null);
+  const [busyLegKey, setBusyLegKey] = useState(null);
   const [downloadedKey, setDownloadedKey] = useState(null);
 
   // Al abrir el modal, las 3 filas inician siempre recogidas (contraídas)
   useEffect(() => {
     if (isOpen) {
       setExpandedRow(null);
+      setExpandedDay(null);
+      setBusyLegKey(null);
     }
   }, [isOpen]);
 
@@ -265,18 +271,144 @@ export default function FiscalCloseModal({
                         <span className="col-span-2 text-right">Extra</span>
                         <span className="col-span-2 text-right">Total</span>
                       </div>
-                      <div className="max-h-44 overflow-y-auto sleek-scroll divide-y divide-white/[0.05] text-[10.5px] tabular-nums">
-                        {fiscal.workdays.map((w) => (
-                          <div key={w.date} className="grid grid-cols-12 gap-1 px-2.5 py-2 items-center text-slate-300">
-                            <span className="col-span-3 text-white font-medium truncate">{w.date}</span>
-                            <span className="col-span-3 text-[10px] text-slate-400 truncate">
-                              {w.start_time ? `${w.start_time}${w.end_time ? ' – ' + w.end_time : ''}` : 'Logística'}
-                            </span>
-                            <span className="col-span-2 text-right text-slate-400">{w.routeMiles.toFixed(1)}</span>
-                            <span className="col-span-2 text-right text-slate-400">{w.extraMiles.toFixed(1)}</span>
-                            <span className="col-span-2 text-right font-semibold text-cyan-300">{w.totalMiles.toFixed(1)}</span>
-                          </div>
-                        ))}
+                      <div className="max-h-64 overflow-y-auto sleek-scroll divide-y divide-white/[0.05] text-[10.5px] tabular-nums">
+                        {fiscal.workdays.map((w) => {
+                          const isDayOpen = expandedDay === w.date;
+                          const dayLegs = Array.isArray(w.legs) ? w.legs : [];
+                          const dayExtras = Array.isArray(w.extraTrips) ? w.extraTrips : [];
+                          return (
+                            <div key={w.date}>
+                              <div
+                                onClick={() => setExpandedDay((prev) => (prev === w.date ? null : w.date))}
+                                className="grid grid-cols-12 gap-1 px-2.5 py-2 items-center text-slate-300 hover:bg-white/[0.04] cursor-pointer transition"
+                                title="Toca para ver los tramos de este día"
+                              >
+                                <span className="col-span-3 text-white font-medium truncate flex items-center gap-1">
+                                  {isDayOpen ? <ChevronUp className="h-3 w-3 text-cyan-400 shrink-0" /> : <ChevronDown className="h-3 w-3 text-slate-500 shrink-0" />}
+                                  <span className="truncate">{w.date}</span>
+                                </span>
+                                <span className="col-span-3 text-[10px] text-slate-400 truncate">
+                                  {w.start_time ? `${w.start_time}${w.end_time ? ' – ' + w.end_time : ''}` : 'Logística'}
+                                </span>
+                                <span className="col-span-2 text-right text-slate-400">{w.routeMiles.toFixed(1)}</span>
+                                <span className="col-span-2 text-right text-slate-400">{w.extraMiles.toFixed(1)}</span>
+                                <span className="col-span-2 text-right font-semibold text-cyan-300">{w.totalMiles.toFixed(1)}</span>
+                              </div>
+
+                              {isDayOpen && (
+                                <div className="px-2.5 py-2 bg-[#0b1019] border-t border-white/[0.06] space-y-1.5">
+                                  {(w.start_address || w.end_address) && (
+                                    <div className="text-[9.5px] text-slate-400 flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-white/[0.05]">
+                                      <span className="truncate">
+                                        {w.start_address || 'Punto A'} → {String(w.end_address || 'En curso').replace(/^Punto A:\s*/i, '')}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={busyLegKey === `day_${w.date}`}
+                                        onClick={async (e) => {
+                                          e.stopPropagation();
+                                          setBusyLegKey(`day_${w.date}`);
+                                          await deleteWorkday(w.date);
+                                          if (onWorkdaysChanged) await onWorkdaysChanged();
+                                          setBusyLegKey(null);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[9.5px] font-semibold cursor-pointer disabled:opacity-50"
+                                        title="Eliminar toda la jornada de millas de este día"
+                                      >
+                                        <Trash2 className="h-2.5 w-2.5" />
+                                        <span>Borrar día</span>
+                                      </button>
+                                    </div>
+                                  )}
+
+                                  {dayLegs.length === 0 && dayExtras.length === 0 ? (
+                                    <p className="text-[10px] text-slate-500 py-1">
+                                      Sin tramos individuales guardados para este día.
+                                    </p>
+                                  ) : (
+                                    <div className="space-y-1">
+                                      {dayLegs.map((leg) => (
+                                        <div
+                                          key={leg.id}
+                                          className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-white/[0.03] border border-white/[0.05] text-[10px]"
+                                        >
+                                          <div className="min-w-0 flex-1">
+                                            <span className="block text-slate-200 truncate">
+                                              {leg.from_label || 'Origen'} → {leg.to_label || 'Destino'}
+                                            </span>
+                                            <span className="text-[9px] text-slate-500">
+                                              {leg.leg_type === 'return' ? 'Regreso' : 'Tramo de ruta'}
+                                              {leg.estimated ? ' · Estimado' : ''}
+                                            </span>
+                                          </div>
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            <span className="font-mono font-semibold text-cyan-300">
+                                              {Number(leg.miles || 0).toFixed(1)} mi
+                                            </span>
+                                            <button
+                                              type="button"
+                                              disabled={busyLegKey === `leg_${leg.id}`}
+                                              onClick={async (e) => {
+                                                e.stopPropagation();
+                                                setBusyLegKey(`leg_${leg.id}`);
+                                                await deleteWorkdayLeg({ date: w.date, legId: leg.id });
+                                                if (onWorkdaysChanged) await onWorkdaysChanged();
+                                                setBusyLegKey(null);
+                                              }}
+                                              className="p-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 cursor-pointer disabled:opacity-50"
+                                              title="Eliminar este tramo"
+                                            >
+                                              <Trash2 className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ))}
+
+                                      {dayExtras.map((trip, idx) => {
+                                        const tripKey = trip.id ? String(trip.id) : `idx_${idx}`;
+                                        return (
+                                          <div
+                                            key={tripKey}
+                                            className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-emerald-500/[0.05] border border-emerald-500/20 text-[10px]"
+                                          >
+                                            <div className="min-w-0 flex-1">
+                                              <span className="block text-emerald-200 truncate">
+                                                📦 {trip.destination || 'Viaje extra'}
+                                              </span>
+                                              <span className="text-[9px] text-slate-500 truncate block">
+                                                {trip.reason || 'Logística'} · {trip.trip_type === 'one_way' ? 'Solo ida' : 'Ida y vuelta'}
+                                              </span>
+                                            </div>
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                              <span className="font-mono font-semibold text-emerald-300">
+                                                {Number(trip.miles || 0).toFixed(1)} mi
+                                              </span>
+                                              <button
+                                                type="button"
+                                                disabled={busyLegKey === `trip_${tripKey}`}
+                                                onClick={async (e) => {
+                                                  e.stopPropagation();
+                                                  setBusyLegKey(`trip_${tripKey}`);
+                                                  await deleteWorkdayTrip({ date: w.date, tripId: tripKey });
+                                                  if (onWorkdaysChanged) await onWorkdaysChanged();
+                                                  setBusyLegKey(null);
+                                                }}
+                                                className="p-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 cursor-pointer disabled:opacity-50"
+                                                title="Eliminar viaje extra"
+                                              >
+                                                <Trash2 className="h-3 w-3" />
+                                              </button>
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                       <div className="grid grid-cols-12 gap-1 px-2.5 py-2 bg-[#121a26] border-t border-white/10 text-[10.5px] font-bold tabular-nums">
                         <span className="col-span-6 text-slate-300">Total acumulado</span>

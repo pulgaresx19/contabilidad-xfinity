@@ -18,8 +18,9 @@ import { useTheme } from '../context/ThemeContext';
 import EmptyStateCard from './EmptyStateCard';
 import { countsForIrsMileage, orderVisitedStopsForIrs } from '../utils/irsMileage';
 import DayFinancialModal from './DayFinancialModal';
-import { getWorkday, startWorkday, closeWorkday, calculateMinutesBetween, formatWorkdayHours, getAllWorkdays } from '../services/workdayService';
+import { getWorkday, startWorkday, startWorkdayWithGps, closeWorkday, executeCloseWorkday, calculateMinutesBetween, formatWorkdayHours, getAllWorkdays } from '../services/workdayService';
 import CloseWorkdayPrompt from './CloseWorkdayPrompt';
+import StartWorkdayPrompt from './StartWorkdayPrompt';
 import {
   DEFAULT_LNG_LAT,
   getEstimatedDrivingMiles,
@@ -2586,7 +2587,7 @@ export default function UberDriverView({
     setPendingNavOrder(null);
   };
 
-  const handleStartWorkdayConfirmed = async () => {
+  const handleStartWorkdayConfirmed = async ({ gps, address } = {}) => {
     if (activeDate !== getLocalDateStr()) {
       setShowStartWorkdayPrompt(false);
       setPendingNavOrder(null);
@@ -2594,43 +2595,18 @@ export default function UberDriverView({
     }
 
     const target = pendingNavOrder || selectedOrder || activeOrders[0];
-    let liveGps = userLocationRef.current || userLocation;
-    if ((!liveGps || !liveGps.lat) && typeof navigator !== 'undefined' && navigator.geolocation) {
-      try {
-        liveGps = await new Promise((resolve) => {
-          navigator.geolocation.getCurrentPosition(
-            (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-            () => resolve(null),
-            { enableHighAccuracy: true, timeout: 3000, maximumAge: 60000 }
-          );
-        });
-      } catch (_) {}
-    }
-
-    // Punto A SOLO con GPS real. Sin señal, se guarda vacío (nunca una base fija ni la parada 1, que inventarían millas).
-    const hasRealGps = Boolean(liveGps && liveGps.lat && liveGps.lng);
-    const startLat = hasRealGps ? liveGps.lat : null;
-    const startLng = hasRealGps ? liveGps.lng : null;
-    const startAddress = hasRealGps ? 'Punto de Salida (GPS)' : 'Sin GPS al iniciar';
-    const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
-
     try {
-      const res = await startWorkday({
+      const { workday: res, toastMessage } = await startWorkdayWithGps({
         date: activeDate,
-        startTime: nowTime,
-        latitude: startLat,
-        longitude: startLng,
-        address: startAddress
+        liveGps: gps || userLocationRef.current || userLocation,
+        resolvedAddress: address || null
       });
       if (res) {
         setWorkday(res);
-        setWorkdayToast({
-          message: hasRealGps
-            ? `🚀 Jornada iniciada (${nowTime}). Punto A guardado para cálculo de regreso.`
-            : `🚀 Jornada iniciada (${nowTime}). Sin GPS: al cerrar, elige "Otra dirección" para el regreso.`,
-          type: 'success'
-        });
-        setTimeout(() => setWorkdayToast(null), 4500);
+        if (toastMessage) {
+          setWorkdayToast({ message: toastMessage, type: 'success' });
+          setTimeout(() => setWorkdayToast(null), 4500);
+        }
       }
     } catch (err) {
       console.error('Error al iniciar jornada:', err);
@@ -2643,177 +2619,24 @@ export default function UberDriverView({
     setPendingNavOrder(null);
   };
 
-  const handleExecuteCloseWorkday = async ({ manual = false, destination = { type: 'pointA' } } = {}) => {
-    // Solo cerrar si la jornada realmente inició (tiene start_time); nunca cerrar días que solo tuvieron viajes extra
+  const handleExecuteCloseWorkday = async ({ destination = { type: 'pointA' } } = {}) => {
     if (!workday || workday.status !== 'in_progress' || !workday.start_time) return;
     setIsClosingWorkday(true);
-
-    // Paradas que cuentan para millas IRS, en el ORDEN REAL en que se hicieron (hora de terminado):
-    // Completado + No Realizado donde SÍ llegó al lugar (nunca Pendientes ni "No, nunca fui")
-    const completedStops = orderVisitedStopsForIrs(activeOrders);
-    // Excluir coordenadas aproximadas (is_approx_geo) de los cálculos de millas IRS
-    const geoCompleted = completedStops.filter(o => o.latitude && o.longitude && !o.is_approx_geo);
-    // Solo paradas con coordenadas exactas; si ninguna las tiene, el tramo final sale del GPS en vivo
-    const lastCompleted = geoCompleted.length > 0 ? geoCompleted[geoCompleted.length - 1] : null;
-    const liveGps = userLocationRef.current || userLocation;
-
-    // Origen del tramo final: SIEMPRE la última parada visitada (si se cierra más tarde desde el hotel/casa, el GPS daría 0 mi)
-    const useLastCompletedCoords = Boolean(lastCompleted?.latitude && lastCompleted?.longitude);
-    const fromLat = useLastCompletedCoords ? Number(lastCompleted.latitude) : (liveGps?.lat || null);
-    const fromLng = useLastCompletedCoords ? Number(lastCompleted.longitude) : (liveGps?.lng || null);
-
-    const startLat = workday.start_latitude ? Number(workday.start_latitude) : null;
-    const startLng = workday.start_longitude ? Number(workday.start_longitude) : null;
-
-    // Destino final elegido por el técnico: Punto A u otra dirección (hotel / casa / otra parada)
-    const isCustomDestination = destination?.type === 'custom' && destination.lat && destination.lng;
-    const destLat = isCustomDestination ? Number(destination.lat) : startLat;
-    const destLng = isCustomDestination ? Number(destination.lng) : startLng;
-    const destLabel = isCustomDestination ? (destination.address || 'Otra dirección') : (workday.start_address || 'Punto A');
-
-    let returnMiles = 0;
-    let returnMinutes = 0;
-
-    // Si la ventana ya calculó el tramo final con Mapbox (vista previa), reutilizarlo para no repetir la consulta
-    const precomputed = destination?.precomputed;
-    if (precomputed && Number(precomputed.miles) > 0) {
-      returnMiles = Number(Number(precomputed.miles).toFixed(1));
-      returnMinutes = Math.round(Number(precomputed.minutes) || returnMiles * 2.2);
-    } else if (destLat && destLng && fromLat && fromLng) {
-      try {
-        const dirUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${fromLng},${fromLat};${destLng},${destLat}?overview=false&access_token=${MAPBOX_ACCESS_TOKEN}`;
-        const res = await fetch(dirUrl);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.routes && data.routes[0]) {
-            returnMiles = Number((data.routes[0].distance * 0.000621371).toFixed(1));
-            returnMinutes = Math.round(data.routes[0].duration / 60);
-          }
-        }
-      } catch (err) {
-        console.warn('Error calculando tramo final Mapbox, usando estimación:', err);
-      }
-
-      if (returnMiles === 0) {
-        returnMiles = Number((getEstimatedDrivingMiles(fromLat, fromLng, destLat, destLng) || 0).toFixed(1));
-        returnMinutes = Math.round(returnMiles * 2.2);
-      }
-    }
-
-    // Calcular millas conducidas IRS REALES estrictamente sobre: Punto A -> paradas COMPLETADAS (nunca Pendientes ni Canceladas, nunca GPS actual -> Parada 1)
-    let driveMiles = 0;
-    if (geoCompleted.length > 0) {
-      const irsWaypoints = [];
-      if (startLat && startLng) {
-        irsWaypoints.push([startLng, startLat]);
-      }
-      geoCompleted.forEach((s) => irsWaypoints.push([Number(s.longitude), Number(s.latitude)]));
-
-      if (irsWaypoints.length >= 2 && MAPBOX_ACCESS_TOKEN && irsWaypoints.length <= 25) {
-        try {
-          const wpStr = irsWaypoints.map(([lng, lat]) => `${lng.toFixed(5)},${lat.toFixed(5)}`).join(';');
-          const irsUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${wpStr}?overview=false&access_token=${MAPBOX_ACCESS_TOKEN}`;
-          const irsRes = await fetch(irsUrl);
-          if (irsRes.ok) {
-            const irsData = await irsRes.json();
-            if (irsData.routes && irsData.routes[0]) {
-              driveMiles = Number((irsData.routes[0].distance * 0.000621371).toFixed(1));
-            }
-          }
-        } catch (err) {
-          console.warn('Error calculando tramo IRS Mapbox, usando estimación:', err);
-        }
-      }
-
-      if (driveMiles === 0 && irsWaypoints.length >= 2) {
-        let acc = 0;
-        for (let i = 0; i < irsWaypoints.length - 1; i++) {
-          acc += getEstimatedDrivingMiles(
-            irsWaypoints[i][1],
-            irsWaypoints[i][0],
-            irsWaypoints[i + 1][1],
-            irsWaypoints[i + 1][0]
-          ) || 0;
-        }
-        driveMiles = Number(acc.toFixed(1));
-      }
-    }
-
-    const routeTotalMiles = Number((driveMiles + returnMiles).toFixed(1));
-
-    // Hora real de término del trabajo: la del último trabajo cerrado ese día (no la hora en que se toca el botón).
-    // Así, cerrar más tarde (o al día siguiente) no infla las horas trabajadas.
-    const parseTs = (ts) => {
-      if (!ts) return null;
-      const s = String(ts);
-      const iso = /[TZ]/.test(s) ? s : `${s.replace(' ', 'T')}Z`;
-      const d = new Date(iso);
-      return isNaN(d.getTime()) ? null : d;
-    };
-    // Hora de inicio como fecha real (activeDate + "08:05 AM" / "8:05 a. m." / "14:30")
-    const parseStartDate = () => {
-      const m = String(workday.start_time || '').match(/(\d{1,2}):(\d{2})(?:\s*([ap])\.?\s*m\.?)?/i);
-      if (!m) return null;
-      let h = parseInt(m[1], 10);
-      const min = parseInt(m[2], 10);
-      const ap = m[3] ? m[3].toLowerCase() : null;
-      if (ap === 'p' && h < 12) h += 12;
-      if (ap === 'a' && h === 12) h = 0;
-      const [y, mo, d] = String(activeDate).split('-').map(Number);
-      if (!y || !mo || !d) return null;
-      return new Date(y, mo - 1, d, h, min, 0, 0);
-    };
-    const startDate = parseStartDate();
-
-    // Último trabajo terminado DESPUÉS de iniciar (máximo 24 h), sin importar si cruzó la medianoche
-    const finishedTimes = activeOrders
-      .filter(o => o.status === 'Completado' || o.status === 'No Realizado' || o.status === 'Cancelado')
-      .map(o => parseTs(o.completed_at || o.updated_at))
-      .filter(d => d && (!startDate || (d.getTime() >= startDate.getTime() && d.getTime() - startDate.getTime() <= 24 * 3600000)));
-    const lastJobFinish = finishedTimes.length > 0
-      ? new Date(Math.max(...finishedTimes.map(d => d.getTime())))
-      : null;
-    const isTodayClose = activeDate === getLocalDateStr();
-    // Hoy sin trabajos terminados después del inicio -> ahora. Día pasado sin datos -> sin horas inventadas.
-    const workEndDate = lastJobFinish || (isTodayClose ? new Date() : null);
-    let elapsedMinutes = 0;
-    if (workEndDate && startDate) {
-      elapsedMinutes = Math.max(0, Math.round((workEndDate.getTime() - startDate.getTime()) / 60000));
-    } else if (workEndDate) {
-      const clock = workEndDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
-      elapsedMinutes = calculateMinutesBetween(workday.start_time, clock);
-    }
-    const totalMinutes = elapsedMinutes + returnMinutes;
-    const arrivalDate = workEndDate ? new Date(workEndDate.getTime() + returnMinutes * 60000) : null;
-    const nowEndTime = arrivalDate
-      ? arrivalDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
-      : (workday.start_time || new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }));
-
     try {
-      const closed = await closeWorkday({
+      const { closed, toastMessage } = await executeCloseWorkday({
+        workday,
+        orders: activeOrders,
         date: activeDate,
-        endTime: nowEndTime,
-        endLatitude: destLat,
-        endLongitude: destLng,
-        endAddress: isCustomDestination ? destLabel : `Punto A: ${destLabel}`,
-        returnMiles,
-        returnMinutes,
-        driveMiles,
-        totalMiles: routeTotalMiles,
-        totalMinutes
+        destination,
+        liveGps: userLocationRef.current || userLocation
       });
-
       if (closed) {
         setWorkday(closed);
         setShowClosePrompt(false);
-        try { sessionStorage.removeItem(`xfinity_close_prompt_later_${activeDate}`); } catch (_) {}
-        const reportedTotal = Number(closed.total_miles ?? routeTotalMiles).toFixed(1);
-        const finalLegLabel = isCustomDestination ? `Hasta ${String(destLabel).split(',')[0]}` : 'Retorno a Punto A';
-        setWorkdayToast({
-          message: `🎉 ¡Jornada cerrada! ${finalLegLabel}: +${returnMiles} mi (${returnMinutes} min). Total día: ${reportedTotal} mi.`,
-          type: 'success'
-        });
-        setTimeout(() => setWorkdayToast(null), 6000);
+        if (toastMessage) {
+          setWorkdayToast({ message: toastMessage, type: 'success' });
+          setTimeout(() => setWorkdayToast(null), 6000);
+        }
       }
     } catch (err) {
       console.error('Error cerrando jornada:', err);
@@ -4616,73 +4439,14 @@ export default function UberDriverView({
       />
 
       {/* 8. MICRO-MODAL INICIO DE JORNADA (PASO 1) */}
-      {showStartWorkdayPrompt && (
-        <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in select-none"
-          onClick={() => setShowStartWorkdayPrompt(false)}
-        >
-          <div 
-            className="bg-[#101724] border border-cyan-500/35 rounded-3xl w-full max-w-sm p-5 shadow-2xl text-white space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center text-slate-950 shrink-0 shadow-lg shadow-cyan-500/25">
-                  <Car className="h-5 w-5 stroke-[2.5]" />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-base font-black text-white truncate">¿Iniciar jornada de trabajo?</h3>
-                  <p className="text-[11px] text-cyan-300/80 truncate">Control fiscal de millas y horas (IRS)</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowStartWorkdayPrompt(false)}
-                className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white border border-white/10 flex items-center justify-center transition active:scale-90 cursor-pointer shrink-0 -mr-1 -mt-1"
-                title="Cerrar"
-              >
-                <X className="h-4 w-4 stroke-[2.5]" />
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Registraremos tu hora de salida y tu ubicación actual como <span className="text-cyan-300 font-semibold">Punto A</span> para calcular automáticamente las millas de regreso al terminar el día.
-            </p>
-
-            <div className="p-3 rounded-2xl bg-slate-900/90 border border-white/10 space-y-1.5 text-xs font-mono">
-              <div className="flex items-center justify-between text-slate-400">
-                <span>Hora de salida:</span>
-                <span className="text-cyan-300 font-bold">{new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}</span>
-              </div>
-              <div className="flex items-center justify-between text-slate-400">
-                <span>Punto A (Origen):</span>
-                <span className="text-slate-200 truncate max-w-[180px]">{userLocation?.lat ? 'Ubicación GPS en vivo' : (pendingNavOrder?.address || 'Ubicación actual')}</span>
-              </div>
-              <div className="flex items-center justify-between text-slate-400">
-                <span>Destino:</span>
-                <span className="text-emerald-400 font-bold truncate max-w-[180px]">{pendingNavOrder?.address || 'Parada seleccionada'}</span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <button
-                type="button"
-                onClick={handleViewOnlyMap}
-                className="py-2.5 px-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white font-bold text-xs transition active:scale-95 cursor-pointer text-center"
-              >
-                Solo ver en mapa
-              </button>
-              <button
-                type="button"
-                onClick={handleStartWorkdayConfirmed}
-                className="py-2.5 px-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-black text-xs transition active:scale-95 shadow-lg shadow-cyan-500/25 cursor-pointer text-center"
-              >
-                🚀 Iniciar Jornada
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <StartWorkdayPrompt
+        isOpen={showStartWorkdayPrompt}
+        pendingOrder={pendingNavOrder}
+        userLocation={userLocation}
+        onClose={() => setShowStartWorkdayPrompt(false)}
+        onViewOnlyMap={handleViewOnlyMap}
+        onConfirmStart={handleStartWorkdayConfirmed}
+      />
 
       {/* 8b. VENTANA DE CIERRE DE JORNADA (Punto A u otra dirección) */}
       <CloseWorkdayPrompt

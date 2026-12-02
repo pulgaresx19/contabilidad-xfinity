@@ -96,14 +96,6 @@ const REMARK_CHIPS = [
     activeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 shadow-xs'
   },
   {
-    id: 'direct_bury',
-    label: 'Direct Bury (873)',
-    icon: '⛏️',
-    isActive: (fd) => Boolean(fd.is_direct_bury),
-    toggle: (fd) => ({ ...fd, is_direct_bury: !fd.is_direct_bury }),
-    activeClass: 'bg-teal-500/20 text-teal-300 border-teal-500/50 shadow-xs'
-  },
-  {
     id: 'temp_cable',
     label: 'Cable Temp',
     icon: '⚡',
@@ -142,6 +134,14 @@ const REMARK_CHIPS = [
     isActive: (fd) => fd.neighbor_notice === '1' || fd.neighbor_notice === '2' || fd.neighbor_notice === 'Y',
     toggle: (fd) => ({ ...fd, neighbor_notice: (fd.neighbor_notice === '1' || fd.neighbor_notice === 'Y') ? 'N' : '1' }),
     activeClass: 'bg-purple-500/20 text-purple-300 border-purple-500/50 shadow-xs'
+  },
+  {
+    id: 'direct_bury',
+    label: 'Direct Bury (873)',
+    icon: '⛏️',
+    isActive: (fd) => Boolean(fd.is_direct_bury),
+    toggle: (fd) => ({ ...fd, is_direct_bury: !fd.is_direct_bury }),
+    activeClass: 'bg-teal-500/20 text-teal-300 border-teal-500/50 shadow-xs'
   }
 ];
 

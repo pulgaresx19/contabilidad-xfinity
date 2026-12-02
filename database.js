@@ -289,7 +289,27 @@ function initDb() {
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS workday_legs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      work_date TEXT NOT NULL,
+      seq INTEGER DEFAULT 1,
+      leg_type TEXT NOT NULL DEFAULT 'route',
+      from_label TEXT,
+      to_label TEXT,
+      from_lat REAL,
+      from_lng REAL,
+      to_lat REAL,
+      to_lng REAL,
+      order_id INTEGER,
+      miles REAL DEFAULT 0,
+      minutes INTEGER DEFAULT 0,
+      estimated INTEGER DEFAULT 0,
+      reason TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE INDEX IF NOT EXISTS idx_monthly_expenses_month ON monthly_expenses(month_key);
+    CREATE INDEX IF NOT EXISTS idx_workday_legs_date ON workday_legs(work_date);
 
   `);
 

@@ -36,6 +36,7 @@ export default function DayFinancialModal({
   const [showTripsReport, setShowTripsReport] = useState(false);
   const [confirmDeleteTripId, setConfirmDeleteTripId] = useState(null);
   const [deletingTripId, setDeletingTripId] = useState(null);
+  const [, setLiveTick] = useState(0);
 
   // Siempre que se abra el modal, inicia enfocado en Todos los trabajos
   useEffect(() => {
@@ -74,6 +75,15 @@ export default function DayFinancialModal({
     return () => { cancelled = true; };
   }, [isOpen, workday, activeDate]);
 
+  // Refrescar el medidor de horas y $/h cada 30s mientras la jornada de hoy siga abierta
+  useEffect(() => {
+    const inProg = internalWorkday?.status === 'in_progress' && Boolean(internalWorkday?.start_time);
+    const isToday = !activeDate || activeDate === getLocalDateStr();
+    if (!isOpen || !inProg || !isToday) return;
+    const id = setInterval(() => setLiveTick((t) => t + 1), 30000);
+    return () => clearInterval(id);
+  }, [isOpen, internalWorkday?.status, internalWorkday?.start_time, activeDate]);
+
   const handleDeleteExtraTrip = async (tripKey) => {
     setDeletingTripId(tripKey);
     try {
@@ -111,12 +121,25 @@ export default function DayFinancialModal({
   const displayMinutes = currentWorkday
     ? (isCompleted
         ? (Number(currentWorkday.total_minutes) || (currentWorkday.start_time && currentWorkday.end_time ? calculateMinutesBetween(currentWorkday.start_time, currentWorkday.end_time) : 0))
-        : (isInProgress && isTodayDate
-            ? calculateMinutesBetween(currentWorkday.start_time, null)
+        : (isInProgress
+            ? (isTodayDate
+                ? calculateMinutesBetween(currentWorkday.start_time, null)
+                : (() => {
+                    const lastTs = orders
+                      .filter(o => o.status === 'Completado' || o.status === 'No Realizado' || o.status === 'Cancelado')
+                      .map(o => new Date(/[TZ]/.test(String(o.completed_at || o.updated_at || '')) ? String(o.completed_at || o.updated_at) : `${String(o.completed_at || o.updated_at || '').replace(' ', 'T')}Z`))
+                      .filter(d => !isNaN(d.getTime()))
+                      .sort((a, b) => b.getTime() - a.getTime())[0];
+                    if (!lastTs) return 0;
+                    const endClock = lastTs.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+                    return calculateMinutesBetween(currentWorkday.start_time, endClock);
+                  })())
             : 0))
     : 0;
-  const hoursWorked = displayMinutes > 0 ? (displayMinutes / 60) : 0;
-  const ratePerHour = hoursWorked > 0 ? (completedEarnings / hoursWorked) : 0;
+
+  // Evitar picos irreales (ej. $100 en 3 min = $2000/h): durante la primera hora se divide entre mínimo 1 hora
+  const effectiveHoursForRate = displayMinutes > 0 ? Math.max(1, displayMinutes / 60) : 0;
+  const ratePerHour = effectiveHoursForRate > 0 ? (completedEarnings / effectiveHoursForRate) : 0;
   const hasReturn = isCompleted && Number(currentWorkday?.return_miles || 0) > 0;
   const showCockpitBar = Boolean(effectiveMileage);
 
@@ -252,11 +275,6 @@ export default function DayFinancialModal({
                   ) : isNotStarted ? (
                     <span className="text-[9.5px] text-slate-500 font-sans font-medium truncate">(sin iniciar)</span>
                   ) : null}
-                  {Number(currentWorkday?.extra_miles || 0) > 0 && (
-                    <span className="text-[9.5px] text-emerald-400 font-sans font-bold truncate">
-                      (+{Number(currentWorkday.extra_miles).toFixed(1)} extra)
-                    </span>
-                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0 px-2.5 border-x border-white/10">

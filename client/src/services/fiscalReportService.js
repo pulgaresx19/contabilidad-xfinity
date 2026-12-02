@@ -87,6 +87,7 @@ export function computeFiscalSummary({ year = 'ALL', orders = [], expenses = [],
       const routeMiles = Number(Math.max(0, computedTotal - extraMiles).toFixed(1));
       return {
         ...w,
+        legs: Array.isArray(w.legs) ? w.legs : [],
         extraTrips,
         driveMiles,
         returnMiles,
@@ -466,18 +467,28 @@ export function downloadMileageLogPdf(fiscal, techName) {
 
   y = drawSectionHeading(doc, '1. Registro Diario de Millas (Jornadas y Regresos)', y, margin, contentWidth);
 
-  const dayRows = fiscal.workdays.map((w) => ({
-    date: w.date || '-',
-    schedule: w.start_time ? `${w.start_time}${w.end_time ? ' - ' + w.end_time : ''}` : 'Solo logística',
-    route: `${w.routeMiles.toFixed(1)} mi`,
-    extra: `${w.extraMiles.toFixed(1)} mi`,
-    total: `${w.totalMiles.toFixed(1)} mi`
-  }));
+  const dayRows = fiscal.workdays.map((w) => {
+    const startShort = w.start_address ? String(w.start_address).split(',')[0].trim() : '';
+    const endShort = w.end_address ? String(w.end_address).replace(/^Punto A:\s*/i, '').split(',')[0].trim() : '';
+    const routeCount = (w.legs || []).filter((l) => l.leg_type === 'route').length;
+    const trajectory = startShort && endShort
+      ? `${startShort} -> ${endShort}${routeCount > 0 ? ` (${routeCount} tr.)` : ''}`
+      : (startShort || endShort || (w.extraTrips?.length ? 'Viajes extra' : '-'));
+    return {
+      date: w.date || '-',
+      schedule: w.start_time ? `${w.start_time}${w.end_time ? ' - ' + w.end_time : ''}` : 'Solo logística',
+      trajectory,
+      route: `${w.routeMiles.toFixed(1)} mi`,
+      extra: `${w.extraMiles.toFixed(1)} mi`,
+      total: `${w.totalMiles.toFixed(1)} mi`
+    };
+  });
   if (dayRows.length > 0) {
     dayRows.push({
       _bold: true,
       date: 'TOTAL',
       schedule: `${fiscal.loggedDaysCount} jornadas`,
+      trajectory: '-',
       route: `${fiscal.routeMiles.toFixed(1)} mi`,
       extra: `${fiscal.extraMiles.toFixed(1)} mi`,
       total: `${fiscal.totalMiles.toFixed(1)} mi`
@@ -486,11 +497,12 @@ export function downloadMileageLogPdf(fiscal, techName) {
 
   y = drawSimpleTable(doc, {
     columns: [
-      { key: 'date', label: 'Fecha', w: 28 },
-      { key: 'schedule', label: 'Horario Jornada', w: 58 },
-      { key: 'route', label: 'Ruta / Regreso', w: 34, align: 'right' },
-      { key: 'extra', label: 'Logística Extra', w: 34, align: 'right' },
-      { key: 'total', label: 'Total Día', w: contentWidth - 154, align: 'right', colorRgb: [8, 145, 178] }
+      { key: 'date', label: 'Fecha', w: 22 },
+      { key: 'schedule', label: 'Horario', w: 34 },
+      { key: 'trajectory', label: 'Trayecto (Origen -> Destino)', w: 62 },
+      { key: 'route', label: 'Ruta', w: 21, align: 'right' },
+      { key: 'extra', label: 'Extra', w: 20, align: 'right' },
+      { key: 'total', label: 'Total', w: contentWidth - 159, align: 'right', colorRgb: [8, 145, 178] }
     ],
     rows: dayRows,
     startY: y,
@@ -499,6 +511,46 @@ export function downloadMileageLogPdf(fiscal, techName) {
     pageHeight,
     emptyMessage: 'No se registraron jornadas o millas en este período.'
   });
+
+  const allRouteLegs = [];
+  fiscal.workdays.forEach((w) => {
+    (w.legs || []).forEach((l) => {
+      allRouteLegs.push({
+        date: w.date,
+        path: `${l.from_label || 'Origen'} -> ${l.to_label || 'Destino'}`,
+        type: l.leg_type === 'return' ? 'Regreso' : (l.estimated ? 'Ruta (Aprox)' : 'Ruta'),
+        miles: `${Number(l.miles || 0).toFixed(1)} mi`
+      });
+    });
+  });
+
+  if (allRouteLegs.length > 0) {
+    allRouteLegs.push({
+      _bold: true,
+      date: 'TOTAL',
+      path: `${allRouteLegs.length} tramos registrados`,
+      type: '-',
+      miles: `${fiscal.routeMiles.toFixed(1)} mi`
+    });
+    if (y > pageHeight - 48) {
+      doc.addPage();
+      y = 18;
+    }
+    y = drawSectionHeading(doc, '2. Detalle Tramo por Tramo (Origen -> Destino)', y, margin, contentWidth);
+    y = drawSimpleTable(doc, {
+      columns: [
+        { key: 'date', label: 'Fecha', w: 23 },
+        { key: 'path', label: 'Origen -> Destino', w: 112 },
+        { key: 'type', label: 'Tipo', w: 24 },
+        { key: 'miles', label: 'Millas', w: contentWidth - 159, align: 'right', colorRgb: [8, 145, 178] }
+      ],
+      rows: allRouteLegs,
+      startY: y,
+      margin,
+      contentWidth,
+      pageHeight
+    });
+  }
 
   const allExtraTrips = [];
   fiscal.workdays.forEach((w) => {
@@ -526,7 +578,7 @@ export function downloadMileageLogPdf(fiscal, techName) {
       doc.addPage();
       y = 18;
     }
-    y = drawSectionHeading(doc, '2. Detalle de Viajes Extra de Logística y Material', y, margin, contentWidth);
+    y = drawSectionHeading(doc, `${allRouteLegs.length > 0 ? '3' : '2'}. Detalle de Viajes Extra de Logística y Material`, y, margin, contentWidth);
     y = drawSimpleTable(doc, {
       columns: [
         { key: 'date', label: 'Fecha', w: 23 },

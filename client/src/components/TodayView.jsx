@@ -14,6 +14,10 @@ import UberDriverView from './UberDriverView';
 import LiveCameraModal from './LiveCameraModal';
 import EmptyStateCard from './EmptyStateCard';
 import DailyPhotosModal from './DailyPhotosModal';
+import StartWorkdayPrompt from './StartWorkdayPrompt';
+import CloseWorkdayPrompt from './CloseWorkdayPrompt';
+import { getWorkday, startWorkdayWithGps, executeCloseWorkday, syncRouteLegsForDate } from '../services/workdayService';
+import { orderVisitedStopsForIrs } from '../utils/irsMileage';
 import { stampPhotoWithWatermark } from '../utils/watermark';
 import { getLocalDateStr, normalizeDateStr, formatDateFriendly } from '../utils/dateUtils';
 import { buildNavigationUrl } from '../utils/mapboxGeocode';
@@ -98,6 +102,118 @@ export default function TodayView({
   const [cancelVisitedSite, setCancelVisitedSite] = useState(true);
   const [showCancelVisitedQuestion, setShowCancelVisitedQuestion] = useState(false);
   const [cancelPhotoFiles, setCancelPhotoFiles] = useState([]);
+
+  // Fiscal Workday & Mileage Tracking State (para confirmación GPS en Cierre Diario / Vista Clásica)
+  const [isMileageEnabled, setIsMileageEnabled] = useState(() => isMileageTrackingEnabled());
+  const [workday, setWorkday] = useState(null);
+  const [showStartWorkdayPrompt, setShowStartWorkdayPrompt] = useState(false);
+  const [pendingNavOrder, setPendingNavOrder] = useState(null);
+  const [workdayToast, setWorkdayToast] = useState(null);
+  const [showClosePrompt, setShowClosePrompt] = useState(false);
+  const [isClosingWorkday, setIsClosingWorkday] = useState(false);
+  const [appVisibleTick, setAppVisibleTick] = useState(0);
+
+  useEffect(() => {
+    let isSubscribed = true;
+    setIsMileageEnabled(isMileageTrackingEnabled());
+
+    fetch('/api/settings')
+      .then(r => r.ok ? r.json() : null)
+      .then(data => {
+        if (!isSubscribed || !data) return;
+        setIsMileageEnabled(data.mileage_tracking_enabled === '1' || data.mileage_tracking_enabled === true);
+      })
+      .catch(() => {});
+
+    getWorkday(activeDate)
+      .then(data => {
+        if (!isSubscribed) return;
+        setWorkday(data || { date: activeDate, status: 'none' });
+      })
+      .catch(() => {});
+
+    return () => {
+      isSubscribed = false;
+    };
+  }, [activeDate, viewMode]);
+
+  useEffect(() => {
+    const handleSettingsUpdated = (e) => {
+      const detail = e?.detail;
+      if (detail && detail.mileage_tracking_enabled !== undefined) {
+        setIsMileageEnabled(detail.mileage_tracking_enabled === '1' || detail.mileage_tracking_enabled === true);
+      } else {
+        setIsMileageEnabled(isMileageTrackingEnabled());
+      }
+    };
+    const handleWorkdayUpdated = (e) => {
+      const detail = e?.detail;
+      if (detail?.date === activeDate && detail?.workday) {
+        setWorkday(detail.workday);
+      }
+    };
+    window.addEventListener('xfinity-settings-updated', handleSettingsUpdated);
+    window.addEventListener('xfinity-workday-updated', handleWorkdayUpdated);
+    return () => {
+      window.removeEventListener('xfinity-settings-updated', handleSettingsUpdated);
+      window.removeEventListener('xfinity-workday-updated', handleWorkdayUpdated);
+    };
+  }, [activeDate]);
+
+  const handleTriggerNavigation = (order) => {
+    if (!order) return;
+    const isToday = activeDate === getLocalDateStr();
+    const hasStartedWorkday = Boolean(
+      workday && workday.start_time && (workday.status === 'in_progress' || workday.status === 'completed')
+    );
+
+    if (!isMileageEnabled || !isToday || hasStartedWorkday) {
+      window.open(buildNavigationUrl(order, 'google'), '_blank', 'noreferrer');
+      return;
+    }
+    setPendingNavOrder(order);
+    setShowStartWorkdayPrompt(true);
+  };
+
+  const handleViewOnlyMap = () => {
+    if (pendingNavOrder) {
+      window.open(buildNavigationUrl(pendingNavOrder, 'google'), '_blank', 'noreferrer');
+    }
+    setShowStartWorkdayPrompt(false);
+    setPendingNavOrder(null);
+  };
+
+  const handleStartWorkdayConfirmed = async ({ gps, address } = {}) => {
+    if (activeDate !== getLocalDateStr()) {
+      setShowStartWorkdayPrompt(false);
+      setPendingNavOrder(null);
+      return;
+    }
+
+    const target = pendingNavOrder;
+    try {
+      const { workday: res, toastMessage } = await startWorkdayWithGps({
+        date: activeDate,
+        liveGps: gps || null,
+        resolvedAddress: address || null
+      });
+      if (res) {
+        setWorkday(res);
+        if (toastMessage) {
+          setWorkdayToast({ message: toastMessage, type: 'success' });
+          setTimeout(() => setWorkdayToast(null), 4500);
+        }
+      }
+    } catch (err) {
+      console.error('Error al iniciar jornada:', err);
+    }
+
+    if (target) {
+      window.open(buildNavigationUrl(target, 'google'), '_blank', 'noreferrer');
+    }
+    setShowStartWorkdayPrompt(false);
+    setPendingNavOrder(null);
+  };
   const [cancelPhotoPreviews, setCancelPhotoPreviews] = useState([]);
   const [savingCancel, setSavingCancel] = useState(false);
   const [cancelDetailOrder, setCancelDetailOrder] = useState(null);
@@ -161,6 +277,98 @@ export default function TodayView({
   const dayCancelled = dayOrders.filter(o => o.status === 'No Realizado' || o.status === 'Cancelado');
   const dayEarnings = dayCompleted.reduce((sum, o) => sum + (o.rate_calculated || 0), 0);
   const dayFeet = dayCompleted.reduce((sum, o) => sum + (o.drop_footage || 0), 0);
+
+  const closeLaterKey = (date) => `xfinity_close_prompt_later_${date}`;
+  const isCloseLaterActive = (date) => {
+    try { return sessionStorage.getItem(closeLaterKey(date)) === '1'; } catch (_) { return false; }
+  };
+  const handleCloseLater = () => {
+    try { sessionStorage.setItem(closeLaterKey(activeDate), '1'); } catch (_) {}
+    setShowClosePrompt(false);
+  };
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') setAppVisibleTick((t) => t + 1);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
+
+  useEffect(() => {
+    setShowClosePrompt(false);
+  }, [activeDate, viewMode]);
+
+  const classicPendingJobsCount = useMemo(() => {
+    return dayOrders.filter(
+      o => o.status !== 'Completado' && o.status !== 'No Realizado' && o.status !== 'Cancelado'
+    ).length;
+  }, [dayOrders]);
+
+  const closePromptFromCoords = useMemo(() => {
+    const visitedGeo = orderVisitedStopsForIrs(dayOrders).filter(o => o.latitude && o.longitude && !o.is_approx_geo);
+    const last = visitedGeo[visitedGeo.length - 1];
+    return last ? { lat: Number(last.latitude), lng: Number(last.longitude) } : null;
+  }, [dayOrders, showClosePrompt]);
+
+  useEffect(() => {
+    if (viewMode === 'uber') return;
+    if (!isMileageEnabled || !workday || workday.status !== 'in_progress' || !workday.start_time) return;
+    if (!dayOrders || dayOrders.length === 0) return;
+    if (classicPendingJobsCount > 0) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (isCloseLaterActive(activeDate)) return;
+
+    const timer = setTimeout(() => setShowClosePrompt(true), 900);
+    return () => clearTimeout(timer);
+  }, [viewMode, dayOrders, classicPendingJobsCount, workday?.status, workday?.start_time, isMileageEnabled, activeDate, appVisibleTick]);
+
+  // Sincronización automática tramo a tramo en tiempo real cuando cambian paradas visitadas (Completado / No Realizado con Sí, fui / Revertido)
+  const visitedStopsSignature = useMemo(() => {
+    return orderVisitedStopsForIrs(dayOrders)
+      .map(o => `${o.id}:${o.status}:${o.visited_site ?? ''}:${o.latitude ?? ''}:${o.longitude ?? ''}`)
+      .join('|');
+  }, [dayOrders]);
+
+  const lastSyncedLegsKeyRef = useRef('');
+  useEffect(() => {
+    if (!isMileageEnabled || !workday || workday.status !== 'in_progress' || !workday.start_time) return;
+    const syncKey = `${activeDate}::${workday.start_latitude ?? ''},${workday.start_longitude ?? ''}::${visitedStopsSignature}`;
+    if (lastSyncedLegsKeyRef.current === syncKey) return;
+    lastSyncedLegsKeyRef.current = syncKey;
+
+    const timer = setTimeout(() => {
+      syncRouteLegsForDate({ date: activeDate, orders: dayOrders }).then((updated) => {
+        if (updated) setWorkday(updated);
+      });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [activeDate, visitedStopsSignature, isMileageEnabled, workday?.status, workday?.start_time, workday?.start_latitude, workday?.start_longitude]);
+
+  const handleExecuteCloseWorkday = async ({ destination = { type: 'pointA' } } = {}) => {
+    if (!workday || workday.status !== 'in_progress' || !workday.start_time) return;
+    setIsClosingWorkday(true);
+    try {
+      const { closed, toastMessage } = await executeCloseWorkday({
+        workday,
+        orders: dayOrders,
+        date: activeDate,
+        destination
+      });
+      if (closed) {
+        setWorkday(closed);
+        setShowClosePrompt(false);
+        if (toastMessage) {
+          setWorkdayToast({ message: toastMessage, type: 'success' });
+          setTimeout(() => setWorkdayToast(null), 6000);
+        }
+      }
+    } catch (err) {
+      console.error('Error cerrando jornada:', err);
+    } finally {
+      setIsClosingWorkday(false);
+    }
+  };
 
   // Filtered by status chip
   const visibleOrders = dayOrders.filter(o => {
@@ -1084,16 +1292,17 @@ export default function TodayView({
 
                     {/* Grupo de Acciones: GPS, Llamar y Mensaje circulares */}
                     <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-                      <a
-                        href={buildNavigationUrl(order, 'google')}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className="w-7 h-7 rounded-full bg-slate-800/80 hover:bg-slate-700/80 text-cyan-400 hover:text-cyan-300 border border-white/10 flex items-center justify-center active:scale-95 transition shadow-xs"
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleTriggerNavigation(order);
+                        }}
+                        className="w-7 h-7 rounded-full bg-slate-800/80 hover:bg-slate-700/80 text-cyan-400 hover:text-cyan-300 border border-white/10 flex items-center justify-center active:scale-95 transition shadow-xs cursor-pointer"
                         title="Abrir navegación GPS en Google Maps"
                       >
                         <Navigation className="h-3.5 w-3.5" />
-                      </a>
+                      </button>
                       {order.phone && (
                         <>
                           <a 
@@ -2411,6 +2620,58 @@ export default function TodayView({
           onClose={() => setShowDailyPhotosModal(false)}
           onSheetDeleted={refreshSheetsCount}
         />
+      )}
+
+      {/* MICRO-CONFIRMACIÓN: ¿INICIAR JORNADA DE TRABAJO? (CONTROL FISCAL IRS) */}
+      <StartWorkdayPrompt
+        isOpen={showStartWorkdayPrompt}
+        pendingOrder={pendingNavOrder}
+        userLocation={null}
+        onClose={() => setShowStartWorkdayPrompt(false)}
+        onViewOnlyMap={handleViewOnlyMap}
+        onConfirmStart={handleStartWorkdayConfirmed}
+      />
+
+      {/* VENTANA DE CIERRE DE JORNADA (Cierre Diario / Vista Clásica) */}
+      {viewMode !== 'uber' && (
+        <CloseWorkdayPrompt
+          isOpen={showClosePrompt && Boolean(workday && workday.status === 'in_progress' && workday.start_time)}
+          onLater={handleCloseLater}
+          onConfirm={(destination) => handleExecuteCloseWorkday({ destination })}
+          isClosing={isClosingWorkday}
+          dateLabel={formatDateFriendly(activeDate)}
+          isPastDate={!isViewingToday}
+          startTime={workday?.start_time || ''}
+          startAddress={workday?.start_address || ''}
+          lastStopAddress={(() => {
+            const visited = orderVisitedStopsForIrs(dayOrders);
+            const last = visited[visited.length - 1];
+            return last ? `${last.address || ''}${last.city ? `, ${last.city}` : ''}` : '';
+          })()}
+          pendingCount={classicPendingJobsCount}
+          proximity={closePromptFromCoords}
+          fromCoords={closePromptFromCoords}
+          pointACoords={
+            workday?.start_latitude && workday?.start_longitude
+              ? { lat: Number(workday.start_latitude), lng: Number(workday.start_longitude) }
+              : null
+          }
+        />
+      )}
+
+      {/* NOTIFICACIÓN TOAST DE JORNADA */}
+      {workdayToast && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 max-w-sm w-[90%] px-4 py-2.5 rounded-2xl bg-slate-900/95 border border-cyan-500/40 text-cyan-200 text-xs font-semibold shadow-2xl flex items-center gap-2 animate-fade-in backdrop-blur-md">
+          <Sparkles className="h-4 w-4 text-cyan-400 shrink-0" />
+          <span className="flex-1 leading-snug">{workdayToast.message}</span>
+          <button
+            type="button"
+            onClick={() => setWorkdayToast(null)}
+            className="text-slate-400 hover:text-white shrink-0 p-1"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       )}
     </div>
   );

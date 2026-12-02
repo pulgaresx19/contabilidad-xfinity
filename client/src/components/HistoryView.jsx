@@ -2110,6 +2110,10 @@ ${jobLines}
         fiscal={fiscalSummary}
         loading={fiscalLoading}
         techName={techDefaultName}
+        onWorkdaysChanged={async () => {
+          const wds = await getAllWorkdays(selectedYear);
+          setFiscalWorkdays(Array.isArray(wds) ? wds : []);
+        }}
       />
     </div>
   );

@@ -7,6 +7,23 @@ const Tesseract = require('tesseract.js');
 const sharp = require('sharp');
 const { db, parseDispatchLine, DEFAULT_RATE_CARD, normalizeRateCard, calcOrderRate } = require('./database');
 
+// Cargar variables de entorno desde .env si existe (sin dependencias externas)
+try {
+  const envPath = path.join(__dirname, '.env');
+  if (fs.existsSync(envPath)) {
+    for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx > 0) {
+        const key = trimmed.slice(0, eqIdx).trim();
+        const val = trimmed.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+        if (key && !(key in process.env)) process.env[key] = val;
+      }
+    }
+  }
+} catch (_) {}
+
 const app = express();
 const PORT = process.env.PORT || 5000;
 
@@ -56,6 +73,9 @@ app.use('/api', (req, res, next) => {
 
 // Helper for caching and geocoding addresses via OpenStreetMap Nominatim
 function getMapboxToken() {
+  if (process.env.MAPBOX_TOKEN && process.env.MAPBOX_TOKEN.trim()) {
+    return process.env.MAPBOX_TOKEN.trim();
+  }
   try {
     const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('mapbox_token');
     if (row && row.value) return row.value;
@@ -2298,6 +2318,47 @@ app.delete('/api/expenses/:id', (req, res) => {
 });
 
 // 10e. Workdays & Mileage Endpoints (IRS / 1099)
+function getLegsForDate(date) {
+  return db.prepare('SELECT * FROM workday_legs WHERE work_date = ? ORDER BY seq ASC, id ASC').all(date) || [];
+}
+
+function getWorkdayWithLegs(date) {
+  const row = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
+  if (!row) return { date, status: 'none', legs: [] };
+  return { ...row, legs: getLegsForDate(date) };
+}
+
+function attachLegsToWorkdays(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (list.length === 0) return [];
+  const allLegs = db.prepare('SELECT * FROM workday_legs ORDER BY work_date DESC, seq ASC, id ASC').all() || [];
+  const legsByDate = new Map();
+  for (const leg of allLegs) {
+    if (!legsByDate.has(leg.work_date)) legsByDate.set(leg.work_date, []);
+    legsByDate.get(leg.work_date).push(leg);
+  }
+  return list.map((w) => ({ ...w, legs: legsByDate.get(w.date) || [] }));
+}
+
+function recalculateWorkdayFromLegs(date) {
+  const existing = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
+  if (!existing) return { date, status: 'none', legs: [] };
+  const legs = getLegsForDate(date);
+  const driveMiles = Number(legs.filter((l) => l.leg_type === 'route').reduce((s, l) => s + (Number(l.miles) || 0), 0).toFixed(1));
+  const returnMiles = Number(legs.filter((l) => l.leg_type === 'return').reduce((s, l) => s + (Number(l.miles) || 0), 0).toFixed(1));
+  const extraMiles = Number(existing.extra_miles) || 0;
+  const totalMiles = Number((driveMiles + returnMiles + extraMiles).toFixed(1));
+  db.prepare(`
+    UPDATE daily_workdays SET
+      drive_miles = ?,
+      return_miles = ?,
+      total_miles = ?,
+      updated_at = CURRENT_TIMESTAMP
+    WHERE date = ?
+  `).run(driveMiles, returnMiles, totalMiles, date);
+  return getWorkdayWithLegs(date);
+}
+
 app.get('/api/workdays', (req, res) => {
   try {
     const year = req.query.year;
@@ -2307,7 +2368,7 @@ app.get('/api/workdays', (req, res) => {
     } else {
       rows = db.prepare('SELECT * FROM daily_workdays ORDER BY date DESC').all();
     }
-    res.json(rows || []);
+    res.json(attachLegsToWorkdays(rows));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -2315,8 +2376,7 @@ app.get('/api/workdays', (req, res) => {
 
 app.get('/api/workdays/:date', (req, res) => {
   try {
-    const row = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(req.params.date);
-    res.json(row || { date: req.params.date, status: 'none' });
+    res.json(getWorkdayWithLegs(req.params.date));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -2340,26 +2400,94 @@ app.post('/api/workdays/start', (req, res) => {
         end_latitude = NULL,
         end_longitude = NULL,
         end_address = NULL,
-        drive_miles = 0,
         return_miles = 0,
         total_minutes = 0,
-        total_miles = COALESCE(daily_workdays.extra_miles, 0),
         status = 'in_progress',
         updated_at = CURRENT_TIMESTAMP
     `);
     stmt.run(date, nowTime, start_latitude || null, start_longitude || null, start_address || null);
 
-    const updated = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
-    res.json(updated);
+    // Al reabrir una jornada, solo limpiamos el tramo de regreso; los tramos de ruta ya recorridos se conservan
+    db.prepare("DELETE FROM workday_legs WHERE work_date = ? AND leg_type = 'return'").run(date);
+    res.json(recalculateWorkdayFromLegs(date));
   } catch (error) {
     console.error('Error starting workday:', error);
     res.status(500).json({ error: error.message });
   }
 });
 
+app.post('/api/workdays/legs/sync', (req, res) => {
+  try {
+    const { date, legs } = req.body || {};
+    if (!date) return res.status(400).json({ error: 'La fecha es obligatoria' });
+    const existing = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
+    if (!existing) return res.json({ date, status: 'none', legs: [] });
+
+    const routeLegs = Array.isArray(legs) ? legs : [];
+    const tx = db.transaction(() => {
+      db.prepare("DELETE FROM workday_legs WHERE work_date = ? AND leg_type = 'route'").run(date);
+      const ins = db.prepare(`
+        INSERT INTO workday_legs (work_date, seq, leg_type, from_label, to_label, from_lat, from_lng, to_lat, to_lng, order_id, miles, minutes, estimated)
+        VALUES (?, ?, 'route', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      routeLegs.forEach((leg, idx) => {
+        ins.run(
+          date,
+          idx + 1,
+          leg.from_label || 'Punto A',
+          leg.to_label || 'Parada',
+          leg.from_lat != null ? Number(leg.from_lat) : null,
+          leg.from_lng != null ? Number(leg.from_lng) : null,
+          leg.to_lat != null ? Number(leg.to_lat) : null,
+          leg.to_lng != null ? Number(leg.to_lng) : null,
+          leg.order_id != null ? Number(leg.order_id) : null,
+          Number(Number(leg.miles || 0).toFixed(1)),
+          Math.round(Number(leg.minutes) || 0),
+          leg.estimated ? 1 : 0
+        );
+      });
+    });
+    tx();
+
+    res.json(recalculateWorkdayFromLegs(date));
+  } catch (error) {
+    console.error('Error syncing workday legs:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.delete('/api/workdays/leg/:date/:legId', (req, res) => {
+  try {
+    const { date, legId } = req.params;
+    if (!date || !legId) return res.status(400).json({ error: 'Fecha e ID de tramo son obligatorios' });
+    db.prepare('DELETE FROM workday_legs WHERE work_date = ? AND id = ?').run(date, Number(legId));
+    res.json(recalculateWorkdayFromLegs(date));
+  } catch (error) {
+    console.error('Error deleting workday leg:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.delete('/api/workdays/:date', (req, res) => {
+  try {
+    const { date } = req.params;
+    if (!date) return res.status(400).json({ error: 'La fecha es obligatoria' });
+    db.prepare('DELETE FROM workday_legs WHERE work_date = ?').run(date);
+    db.prepare('DELETE FROM daily_workdays WHERE date = ?').run(date);
+    res.json({ ok: true, date });
+  } catch (error) {
+    console.error('Error deleting workday:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 app.post('/api/workdays/close', (req, res) => {
   try {
-    const { date, end_time, end_latitude, end_longitude, end_address, return_miles, return_minutes, drive_miles, total_miles, total_minutes } = req.body || {};
+    const {
+      date, end_time, end_latitude, end_longitude, end_address,
+      return_miles, return_minutes, drive_miles, total_miles, total_minutes,
+      route_legs, return_leg
+    } = req.body || {};
     if (!date) return res.status(400).json({ error: 'La fecha es obligatoria' });
 
     const existing = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
@@ -2412,8 +2540,56 @@ app.post('/api/workdays/close', (req, res) => {
       );
     }
 
-    const updated = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
-    res.json(updated);
+    // Sincronizar tramos de ruta y regreso en workday_legs al cerrar
+    const tx = db.transaction(() => {
+      if (Array.isArray(route_legs)) {
+        db.prepare("DELETE FROM workday_legs WHERE work_date = ? AND leg_type = 'route'").run(date);
+        const insRoute = db.prepare(`
+          INSERT INTO workday_legs (work_date, seq, leg_type, from_label, to_label, from_lat, from_lng, to_lat, to_lng, order_id, miles, minutes, estimated)
+          VALUES (?, ?, 'route', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        route_legs.forEach((leg, idx) => {
+          insRoute.run(
+            date,
+            idx + 1,
+            leg.from_label || 'Punto A',
+            leg.to_label || 'Parada',
+            leg.from_lat != null ? Number(leg.from_lat) : null,
+            leg.from_lng != null ? Number(leg.from_lng) : null,
+            leg.to_lat != null ? Number(leg.to_lat) : null,
+            leg.to_lng != null ? Number(leg.to_lng) : null,
+            leg.order_id != null ? Number(leg.order_id) : null,
+            Number(Number(leg.miles || 0).toFixed(1)),
+            Math.round(Number(leg.minutes) || 0),
+            leg.estimated ? 1 : 0
+          );
+        });
+      }
+
+      db.prepare("DELETE FROM workday_legs WHERE work_date = ? AND leg_type = 'return'").run(date);
+      if (returnM > 0 || return_leg || end_address) {
+        const nextSeq = (Array.isArray(route_legs) ? route_legs.length : getLegsForDate(date).filter((l) => l.leg_type === 'route').length) + 1;
+        db.prepare(`
+          INSERT INTO workday_legs (work_date, seq, leg_type, from_label, to_label, from_lat, from_lng, to_lat, to_lng, order_id, miles, minutes, estimated)
+          VALUES (?, ?, 'return', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+        `).run(
+          date,
+          nextSeq,
+          return_leg?.from_label || 'Última parada',
+          return_leg?.to_label || end_address || 'Punto A',
+          return_leg?.from_lat != null ? Number(return_leg.from_lat) : null,
+          return_leg?.from_lng != null ? Number(return_leg.from_lng) : null,
+          end_latitude != null ? Number(end_latitude) : null,
+          end_longitude != null ? Number(end_longitude) : null,
+          returnM,
+          Math.round(Number(return_minutes) || 0),
+          return_leg?.estimated ? 1 : 0
+        );
+      }
+    });
+    tx();
+
+    res.json(getWorkdayWithLegs(date));
   } catch (error) {
     console.error('Error closing workday:', error);
     res.status(500).json({ error: error.message });

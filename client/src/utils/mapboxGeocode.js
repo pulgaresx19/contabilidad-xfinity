@@ -360,3 +360,55 @@ export async function searchAddressSuggestions(query, options = {}) {
 
   return [];
 }
+
+const reverseGeocodeCache = new Map();
+
+/**
+ * Convierte coordenadas GPS (lat, lng) en una dirección legible usando Mapbox Reverse Geocoding.
+ */
+export async function reverseGeocodeCoords(lat, lng) {
+  const numLat = Number(lat);
+  const numLng = Number(lng);
+  if (!Number.isFinite(numLat) || !Number.isFinite(numLng) || !MAPBOX_TOKEN) {
+    return null;
+  }
+
+  const cacheKey = `${numLat.toFixed(4)},${numLng.toFixed(4)}`;
+  if (reverseGeocodeCache.has(cacheKey)) {
+    return reverseGeocodeCache.get(cacheKey);
+  }
+
+  try {
+    const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${numLng},${numLat}.json?types=address,place&limit=1&access_token=${MAPBOX_TOKEN}`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const feature = data?.features?.[0];
+    const placeName = feature?.place_name;
+    if (!placeName) return null;
+
+    let cleanAddr = placeName
+      .replace(/,\s*(United States|Estados Unidos)$/i, '')
+      .trim();
+
+    // Abreviar el nombre completo del estado (ej. "Illinois 60712" -> "IL 60712")
+    const regionCtx = Array.isArray(feature?.context)
+      ? feature.context.find((c) => typeof c?.id === 'string' && c.id.startsWith('region.'))
+      : null;
+    if (regionCtx?.text && regionCtx?.short_code) {
+      const stateAbbr = regionCtx.short_code.replace(/^US-/i, '').toUpperCase();
+      const escapedState = regionCtx.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      cleanAddr = cleanAddr.replace(new RegExp(`,\\s*${escapedState}(\\s+\\d{5}(?:-\\d{4})?)?$`, 'i'), `, ${stateAbbr}$1`);
+    }
+
+    if (reverseGeocodeCache.size >= 100) {
+      const firstKey = reverseGeocodeCache.keys().next().value;
+      reverseGeocodeCache.delete(firstKey);
+    }
+    reverseGeocodeCache.set(cacheKey, cleanAddr);
+    return cleanAddr;
+  } catch (e) {
+    console.warn('Reverse geocode error:', e.message);
+    return null;
+  }
+}

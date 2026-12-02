@@ -82,6 +82,7 @@ export default function CloseWorkdayPrompt({
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(null); // { address, lat, lng }
   const [suggestions, setSuggestions] = useState([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState(null);
   const [recents, setRecents] = useState([]);
@@ -99,6 +100,7 @@ export default function CloseWorkdayPrompt({
       setQuery('');
       setSelected(null);
       setSuggestions([]);
+      setShowSuggestions(false);
       setSearching(false);
       setError(null);
       setRecents(loadRecentDestinations());
@@ -150,6 +152,7 @@ export default function CloseWorkdayPrompt({
     if (debounceRef.current) clearTimeout(debounceRef.current);
     if (!val || val.trim().length < 3) {
       setSuggestions([]);
+      setShowSuggestions(false);
       setSearching(false);
       return;
     }
@@ -158,9 +161,16 @@ export default function CloseWorkdayPrompt({
     debounceRef.current = setTimeout(async () => {
       try {
         const results = await searchAddressSuggestions(val, { includePoi: true, proximity });
-        if (reqId === reqIdRef.current) setSuggestions(results || []);
+        if (reqId === reqIdRef.current) {
+          const list = results || [];
+          setSuggestions(list);
+          setShowSuggestions(list.length > 0);
+        }
       } catch (_) {
-        if (reqId === reqIdRef.current) setSuggestions([]);
+        if (reqId === reqIdRef.current) {
+          setSuggestions([]);
+          setShowSuggestions(false);
+        }
       } finally {
         if (reqId === reqIdRef.current) setSearching(false);
       }
@@ -172,6 +182,7 @@ export default function CloseWorkdayPrompt({
     setSelected({ address: label, lat: sug.latitude, lng: sug.longitude });
     setQuery(label);
     setSuggestions([]);
+    setShowSuggestions(false);
     setError(null);
   };
 
@@ -179,6 +190,7 @@ export default function CloseWorkdayPrompt({
     setSelected({ address: rec.address, lat: rec.lat, lng: rec.lng });
     setQuery(rec.address);
     setSuggestions([]);
+    setShowSuggestions(false);
     setError(null);
   };
 
@@ -218,12 +230,15 @@ export default function CloseWorkdayPrompt({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in select-none"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in select-none overflow-y-auto"
       onClick={() => !isClosing && onLater()}
     >
       <div
-        className="bg-[#101724] border border-emerald-500/35 rounded-3xl w-full max-w-sm p-5 shadow-2xl text-white space-y-3.5 max-h-[88dvh] overflow-y-auto sleek-scroll"
-        onClick={(e) => e.stopPropagation()}
+        className="bg-[#101724] border border-emerald-500/35 rounded-3xl w-full max-w-sm p-5 shadow-2xl text-white space-y-3.5 my-auto relative"
+        onClick={(e) => {
+          e.stopPropagation();
+          setShowSuggestions(false);
+        }}
       >
         {/* Encabezado */}
         <div className="flex items-start justify-between gap-2">
@@ -345,37 +360,47 @@ export default function CloseWorkdayPrompt({
                 </div>
               )}
 
-              <div className="relative">
+              <div className="relative z-30" onClick={(e) => e.stopPropagation()}>
                 <Navigation className="h-3.5 w-3.5 text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={query}
                   onChange={(e) => handleQueryChange(e.target.value)}
+                  onFocus={() => { if (suggestions.length > 0) setShowSuggestions(true); }}
                   placeholder="Escribe la dirección del hotel o lugar..."
                   className="w-full h-10 pl-8 pr-8 text-xs bg-[#0d141e] border border-emerald-500/30 focus:border-emerald-400 rounded-xl text-white placeholder-slate-500 focus:outline-none"
                 />
                 {searching && (
                   <Loader2 className="h-3.5 w-3.5 text-emerald-400 absolute right-3 top-1/2 -translate-y-1/2 animate-spin" />
                 )}
-              </div>
 
-              {suggestions.length > 0 && (
-                <div className="rounded-xl border border-white/10 bg-[#0d141e] divide-y divide-white/5 overflow-hidden">
-                  {suggestions.map((sug) => (
-                    <button
-                      key={sug.id}
-                      type="button"
-                      onClick={() => pickSuggestion(sug)}
-                      className="w-full text-left px-3 py-2 hover:bg-white/5 cursor-pointer"
-                    >
-                      <span className="block text-[11.5px] font-semibold text-white truncate">
-                        {sug.poiName || sug.streetAddress}
-                      </span>
-                      <span className="block text-[10px] text-slate-400 truncate">{sug.fullAddress}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
+                {/* Dropdown sobrepuesto de sugerencias (sin expandir el modal) */}
+                {showSuggestions && suggestions.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full mt-1 bg-[#192433] border border-emerald-500/40 rounded-xl shadow-2xl z-40 overflow-hidden divide-y divide-white/5 animate-fade-in max-h-48 overflow-y-auto sleek-scroll">
+                    <div className="p-1 bg-emerald-950/40 text-[9.5px] font-bold text-emerald-400 uppercase tracking-wider px-2.5">
+                      Direcciones encontradas:
+                    </div>
+                    {suggestions.map((sug) => (
+                      <button
+                        key={sug.id}
+                        type="button"
+                        onClick={() => pickSuggestion(sug)}
+                        className="w-full text-left p-2 hover:bg-emerald-500/15 flex items-start gap-2 transition cursor-pointer"
+                      >
+                        <MapPin className="h-3.5 w-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                        <div className="min-w-0 flex-1">
+                          <span className="block text-xs font-bold text-white leading-tight truncate">
+                            {sug.poiName || sug.streetAddress}
+                          </span>
+                          <span className="block text-[10px] text-slate-400 truncate">
+                            {sug.fullAddress}
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               {selected && (
                 <div className="text-[10.5px] text-emerald-300 font-semibold">
