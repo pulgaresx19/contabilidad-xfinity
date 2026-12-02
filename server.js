@@ -58,8 +58,16 @@ function purgeUploadsDirectory(rootDir) {
   }
 }
 
-// Enable CORS & JSON parsing
-app.use(cors());
+// Enable CORS (restringido a orígenes autorizados: localhost, LAN, túnel y despliegues propios) & JSON parsing
+const ALLOWED_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d+)?$|^https:\/\/[a-z0-9-]+\.(trycloudflare\.com|vercel\.app|netlify\.app)$/i;
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin || ALLOWED_ORIGIN_RE.test(origin) || (process.env.ALLOWED_ORIGIN && origin === process.env.ALLOWED_ORIGIN)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Origen no autorizado por CORS'));
+  }
+}));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
@@ -2847,7 +2855,20 @@ app.get('/api/backup/export', (req, res) => {
   }
 });
 
+function createDbBackupSnapshot() {
+  try {
+    const dbFile = path.join(__dirname, 'contabilidad.db');
+    const bakFile = path.join(__dirname, 'contabilidad.db.bak');
+    if (fs.existsSync(dbFile)) {
+      fs.copyFileSync(dbFile, bakFile);
+    }
+  } catch (e) {
+    console.warn('No se pudo crear snapshot de respaldo:', e.message);
+  }
+}
+
 app.post('/api/backup/restore', (req, res) => {
+  createDbBackupSnapshot();
   try {
     const payload = req.body;
     if (!payload || (typeof payload !== 'object')) {
@@ -3071,6 +3092,7 @@ app.post('/api/backup/restore', (req, res) => {
 });
 
 app.post('/api/backup/clear', (req, res) => {
+  createDbBackupSnapshot();
   try {
     const clearTransaction = db.transaction(() => {
       db.prepare('DELETE FROM job_photos').run();
@@ -3250,7 +3272,12 @@ process.on('exit', killAuraChild);
 process.on('SIGINT', () => { killAuraChild(); process.exit(); });
 process.on('SIGTERM', () => { killAuraChild(); process.exit(); });
 
-// Same-origin proxy hacia AuraCore-AI local (permite usar el QR/túnel desde iPhone/Android sin CORS ni créditos externos)
+// Same-origin proxy hacia AuraCore-AI local (protegido por PIN y límite de peticiones)
+const EXPECTED_AURA_PIN_HASH = process.env.AURA_PIN_HASH || 'fbd73adcbe5f973909993cb06bf492fffddd4d36e6b1146506ea4e23817b2c84';
+const auraRateMap = new Map();
+const AURA_RATE_LIMIT_MAX = 30;
+const AURA_RATE_WINDOW_MS = 60000;
+
 app.use('/auracore', async (req, res) => {
   let normalizedPath = '/';
   try {
@@ -3263,6 +3290,27 @@ app.use('/auracore', async (req, res) => {
     const isLocal = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
     if (!isLocal) {
       return res.status(403).json({ ok: false, error: 'Configuración de API Key permitida únicamente desde localhost.' });
+    }
+  }
+
+  // Permitir chequeo de salud (GET /api/health), pero exigir PIN en interacciones de IA
+  const isHealthCheck = req.method === 'GET' && normalizedPath === '/api/health';
+  if (!isHealthCheck) {
+    const authHeader = String(req.headers['x-aura-auth'] || '').trim();
+    if (authHeader !== EXPECTED_AURA_PIN_HASH) {
+      return res.status(401).json({ ok: false, error: 'Autorización requerida: valida el PIN de Auracore IA en Ajustes.' });
+    }
+
+    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    const entry = auraRateMap.get(clientIp);
+    if (!entry || now - entry.windowStart > AURA_RATE_WINDOW_MS) {
+      auraRateMap.set(clientIp, { count: 1, windowStart: now });
+    } else {
+      entry.count += 1;
+      if (entry.count > AURA_RATE_LIMIT_MAX) {
+        return res.status(429).json({ ok: false, error: 'Límite de peticiones a Auracore IA alcanzado. Espera un minuto.' });
+      }
     }
   }
   const targetUrl = `http://127.0.0.1:3100${req.url}`;

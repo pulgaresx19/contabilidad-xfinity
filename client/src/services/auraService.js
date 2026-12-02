@@ -1,5 +1,5 @@
 import { compressImage, fileToDataUrl } from './imageUtils';
-import { isAuraPinAuthorized } from '../utils/pinAuth';
+import { isAuraPinAuthorized, EXPECTED_PIN_HASH } from '../utils/pinAuth';
 
 const STORAGE_KEY_URL = 'XFINITY_AURACORE_URL';
 
@@ -200,7 +200,10 @@ export async function interactWithAuraCore({
   try {
     const res = await fetch(`${baseUrl}/api/interact`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-aura-auth': EXPECTED_PIN_HASH
+      },
       signal: ctrl.signal,
       body: JSON.stringify({
         appId: 'contabilidad',
