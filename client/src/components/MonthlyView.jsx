@@ -1035,7 +1035,7 @@ ${weeksLines || '  (No hay semanas registradas)'}
                   <div
                     key={exp.id}
                     onClick={() => setSelectedExpenseModal(exp)}
-                    className="bg-[#131b26] hover:bg-[#182332] border border-white/10 hover:border-cyan-500/35 rounded-2xl p-3.5 flex items-center justify-between transition shadow-md cursor-pointer group active:scale-[0.99]"
+                    className="bg-[#131b26] hover:bg-[#182332] border border-white/10 hover:border-cyan-500/35 rounded-2xl p-3.5 flex items-stretch justify-between gap-2 transition shadow-md cursor-pointer group active:scale-[0.99]"
                   >
                     <div className="flex items-center gap-3 min-w-0 flex-1">
                       <div className={`w-10 h-10 rounded-xl flex items-center justify-center border shrink-0 ${catCfg.color}`}>
@@ -1053,40 +1053,40 @@ ${weeksLines || '  (No hay semanas registradas)'}
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-slate-400 flex items-center gap-1.5 mt-0.5 flex-wrap">
-                          <span className={`text-[8.5px] font-bold px-1.5 py-0.2 rounded font-mono ${
-                            isPersonalExpense(exp)
-                              ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
-                              : 'bg-blue-500/15 text-blue-300 border border-blue-500/30'
-                          }`}>
-                            {isPersonalExpense(exp) ? '👤 Personal' : '💼 Trabajo'}
-                          </span>
-                          <span className="font-medium text-amber-300/90">{exp.category}</span>
-                          <span>•</span>
-                          <span>{exp.expense_date}</span>
+                        <div className="text-[10px] text-slate-400 flex items-center gap-1.5 mt-1 min-w-0">
+                          <span className="font-medium text-amber-300/90 truncate">{exp.category}</span>
+                          <span className="shrink-0">•</span>
+                          <span className="shrink-0 tabular-nums">{exp.expense_date}</span>
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0 ml-2">
-                      <div className="text-right">
+                    <div className="flex flex-col items-end justify-between gap-1.5 shrink-0 ml-1">
+                      <span className={`text-[8.5px] font-bold px-1.5 py-0.5 rounded-md font-mono leading-none ${
+                        isPersonalExpense(exp)
+                          ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                          : 'bg-blue-500/15 text-blue-300 border border-blue-500/30'
+                      }`}>
+                        {isPersonalExpense(exp) ? '👤 Personal' : '💼 Trabajo'}
+                      </span>
+                      <div className="flex items-center gap-1.5">
                         <div className="font-black text-rose-400 font-mono text-sm sm:text-base">
                           -${Number(exp.amount).toFixed(2)}
                         </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteExpense(exp.id, e);
-                        }}
-                        className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-500/15 rounded-lg transition active:scale-90"
-                        title="Eliminar gasto"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                      <div className="h-6 w-6 rounded-full bg-slate-800/80 border border-white/5 flex items-center justify-center text-slate-400 group-hover:text-cyan-400 group-hover:border-cyan-500/30 transition shrink-0">
-                        <ChevronRight className="h-3 w-3" />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteExpense(exp.id, e);
+                          }}
+                          className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-500/15 rounded-lg transition active:scale-90"
+                          title="Eliminar gasto"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                        <div className="h-6 w-6 rounded-full bg-slate-800/80 border border-white/5 flex items-center justify-center text-slate-400 group-hover:text-cyan-400 group-hover:border-cyan-500/30 transition shrink-0">
+                          <ChevronRight className="h-3 w-3" />
+                        </div>
                       </div>
                     </div>
                   </div>
