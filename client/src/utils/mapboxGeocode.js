@@ -78,24 +78,61 @@ export function detectOrderState(address = '', city = '', zipCode = '') {
   return cleanCity ? 'IN' : 'IL';
 }
 
-/**
- * Builds an external Turn-by-Turn GPS navigation URL (Google Maps or Waze)
- * with the dynamically detected state instead of blindly forcing IN.
- */
-export function buildNavigationUrl(order, appType = 'google') {
-  if (!order) return '#';
+function encodeOrderDestination(order) {
   const state = detectOrderState(order.address, order.city, order.zip_code);
   const defaultCity = state === 'IL' ? 'Skokie' : (state === 'IN' ? 'Elkhart' : '');
   const city = (order.city || defaultCity).trim();
   const zip = (order.zip_code || '').trim();
   const stateZip = [state, zip].filter(Boolean).join(' ');
   const fullAddr = [order.address || '', city, stateZip].filter(Boolean).join(', ').trim();
-  const enc = encodeURIComponent(fullAddr);
+  return encodeURIComponent(fullAddr);
+}
+
+/**
+ * Builds an external Turn-by-Turn GPS navigation URL (Google Maps or Waze)
+ * with the dynamically detected state instead of blindly forcing IN.
+ */
+export function buildNavigationUrl(order, appType = 'google') {
+  if (!order) return '#';
+  const enc = encodeOrderDestination(order);
 
   if (appType === 'waze') {
     return `https://waze.com/ul?q=${enc}&navigate=yes`;
   }
   return `https://www.google.com/maps/dir/?api=1&destination=${enc}`;
+}
+
+/**
+ * Opens external GPS navigation cleanly across Desktop, mobile browsers, and PWAs.
+ * Avoids leaving a blank SFSafariViewController / Chrome Custom Tab with an 'X' button
+ * when returning from the native Maps app in standalone PWA mode.
+ */
+export function openNavigationUrl(order, appType = 'google') {
+  const url = buildNavigationUrl(order, appType);
+  if (!url || url === '#') return;
+
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+  const isAndroid = /Android/i.test(ua);
+  const isStandalone = typeof window !== 'undefined' && (
+    window.navigator?.standalone === true ||
+    window.matchMedia?.('(display-mode: standalone)')?.matches
+  );
+
+  if (isIOS && isStandalone) {
+    const enc = encodeOrderDestination(order);
+    window.location.href = appType === 'waze'
+      ? `waze://?q=${enc}&navigate=yes`
+      : `maps://?daddr=${enc}&dirflg=d`;
+    return;
+  }
+
+  if (isAndroid || isIOS) {
+    window.location.href = url;
+    return;
+  }
+
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 /**

@@ -11,7 +11,7 @@ import {
   Route, MoveUp, MoveDown, CheckCheck, Zap, Maximize2, GripVertical, ArrowUpDown
 } from 'lucide-react';
 import { formatDateFriendly, normalizeDateStr, formatRouteDuration, getLocalDateStr } from '../utils/dateUtils';
-import { geocodeAddressWithMapbox, detectOrderState, buildNavigationUrl, MAPBOX_TOKEN } from '../utils/mapboxGeocode';
+import { geocodeAddressWithMapbox, detectOrderState, openNavigationUrl, MAPBOX_TOKEN } from '../utils/mapboxGeocode';
 import { getCustomerSmsUrl, formatPhoneDisplay } from '../utils/smsUtils';
 import { getOrderRemark, getOrderFieldBadges, getBoreInfo, formatCableType } from '../utils/remarkUtils';
 import { useTheme } from '../context/ThemeContext';
@@ -2571,7 +2571,7 @@ export default function UberDriverView({
 
     // Si el control fiscal está desactivado, si no es el día de hoy, o si la jornada ya fue iniciada: abrir mapa directo
     if (!isMileageEnabled || !isToday || hasStartedWorkday) {
-      window.open(getNavUrl(order), '_blank', 'noreferrer');
+      openNavigationUrl(order, 'google');
       return;
     }
     // Si está habilitado hoy y aún no se inicia la jornada: mostrar micro-confirmación
@@ -2581,7 +2581,7 @@ export default function UberDriverView({
 
   const handleViewOnlyMap = () => {
     if (pendingNavOrder) {
-      window.open(getNavUrl(pendingNavOrder), '_blank', 'noreferrer');
+      openNavigationUrl(pendingNavOrder, 'google');
     }
     setShowStartWorkdayPrompt(false);
     setPendingNavOrder(null);
@@ -2613,7 +2613,7 @@ export default function UberDriverView({
     }
 
     if (target) {
-      window.open(getNavUrl(target), '_blank', 'noreferrer');
+      openNavigationUrl(target, 'google');
     }
     setShowStartWorkdayPrompt(false);
     setPendingNavOrder(null);

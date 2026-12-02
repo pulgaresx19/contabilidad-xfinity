@@ -20,7 +20,7 @@ import { getWorkday, startWorkdayWithGps, executeCloseWorkday, syncRouteLegsForD
 import { orderVisitedStopsForIrs } from '../utils/irsMileage';
 import { stampPhotoWithWatermark } from '../utils/watermark';
 import { getLocalDateStr, normalizeDateStr, formatDateFriendly } from '../utils/dateUtils';
-import { buildNavigationUrl } from '../utils/mapboxGeocode';
+import { openNavigationUrl } from '../utils/mapboxGeocode';
 import { getCustomerSmsUrl, formatPhoneDisplay } from '../utils/smsUtils';
 import { getOrderRemark, getOrderFieldBadges, getBoreInfo, formatCableType } from '../utils/remarkUtils';
 import ZoomableImageViewer from './ZoomableImageViewer';
@@ -168,7 +168,7 @@ export default function TodayView({
     );
 
     if (!isMileageEnabled || !isToday || hasStartedWorkday) {
-      window.open(buildNavigationUrl(order, 'google'), '_blank', 'noreferrer');
+      openNavigationUrl(order, 'google');
       return;
     }
     setPendingNavOrder(order);
@@ -177,7 +177,7 @@ export default function TodayView({
 
   const handleViewOnlyMap = () => {
     if (pendingNavOrder) {
-      window.open(buildNavigationUrl(pendingNavOrder, 'google'), '_blank', 'noreferrer');
+      openNavigationUrl(pendingNavOrder, 'google');
     }
     setShowStartWorkdayPrompt(false);
     setPendingNavOrder(null);
@@ -209,7 +209,7 @@ export default function TodayView({
     }
 
     if (target) {
-      window.open(buildNavigationUrl(target, 'google'), '_blank', 'noreferrer');
+      openNavigationUrl(target, 'google');
     }
     setShowStartWorkdayPrompt(false);
     setPendingNavOrder(null);
