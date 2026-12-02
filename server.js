@@ -2822,7 +2822,7 @@ app.get('/api/backup/export', (req, res) => {
     } catch (e) {}
     let workdays = [];
     try {
-      workdays = db.prepare('SELECT * FROM daily_workdays ORDER BY date ASC').all();
+      workdays = attachLegsToWorkdays(db.prepare('SELECT * FROM daily_workdays ORDER BY date ASC').all());
     } catch (e) {}
 
     const backup = {
@@ -3048,6 +3048,7 @@ app.post('/api/backup/restore', (req, res) => {
       // 6. Daily Workdays & Mileage Log (IRS / 1099)
       if (Array.isArray(data.workdays)) {
         try {
+          db.prepare('DELETE FROM workday_legs').run();
           db.prepare('DELETE FROM daily_workdays').run();
           const stmtWorkday = db.prepare(`
             INSERT OR REPLACE INTO daily_workdays (
@@ -3077,6 +3078,30 @@ app.post('/api/backup/restore', (req, res) => {
                 w.status || 'completed',
                 w.updated_at || null
               );
+              if (Array.isArray(w.legs)) {
+                const stmtLeg = db.prepare(`
+                  INSERT INTO workday_legs (work_date, seq, leg_type, from_label, to_label, from_lat, from_lng, to_lat, to_lng, order_id, miles, minutes, estimated, reason)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                `);
+                w.legs.forEach((leg, idx) => {
+                  stmtLeg.run(
+                    w.date,
+                    Number(leg.seq) || (idx + 1),
+                    leg.leg_type || 'route',
+                    leg.from_label || null,
+                    leg.to_label || null,
+                    leg.from_lat ?? null,
+                    leg.from_lng ?? null,
+                    leg.to_lat ?? null,
+                    leg.to_lng ?? null,
+                    leg.order_id ?? null,
+                    Number(leg.miles) || 0,
+                    Math.round(Number(leg.minutes) || 0),
+                    leg.estimated ? 1 : 0,
+                    leg.reason || null
+                  );
+                });
+              }
             }
           }
         } catch (e) {}
@@ -3100,6 +3125,7 @@ app.post('/api/backup/clear', (req, res) => {
       db.prepare('DELETE FROM monthly_expenses').run();
       db.prepare('DELETE FROM dispatch_sheets').run();
       try { db.prepare('DELETE FROM week_receipts').run(); } catch (e) {}
+      try { db.prepare('DELETE FROM workday_legs').run(); } catch (e) {}
       try { db.prepare('DELETE FROM daily_workdays').run(); } catch (e) {}
     });
     clearTransaction();
