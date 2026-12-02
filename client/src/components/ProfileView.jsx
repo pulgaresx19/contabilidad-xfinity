@@ -124,9 +124,18 @@ export default function ProfileView({ techName, summaryData, onRefresh, onOpenSe
     if (!file) return;
 
     try {
-      setProcessing(true);
       const text = await file.text();
       const parsed = JSON.parse(text);
+      const countPreview = Array.isArray(parsed?.orders) ? parsed.orders.length : 0;
+      const confirmed = window.confirm(
+        `¿Restaurar el respaldo "${file.name}" (${countPreview} trabajos)? Esto reemplazará los datos actuales de este dispositivo.`
+      );
+      if (!confirmed) {
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        return;
+      }
+
+      setProcessing(true);
 
       let importedCount = 0;
       let restoreHandled = false;
@@ -167,12 +176,16 @@ export default function ProfileView({ techName, summaryData, onRefresh, onOpenSe
   const handleClearData = async () => {
     try {
       setProcessing(true);
+      let clearedViaApi = false;
       try {
-        await fetch('/api/backup/clear', { method: 'POST' });
+        const res = await fetch('/api/backup/clear', { method: 'POST' });
+        if (res.ok) clearedViaApi = true;
       } catch (err) {
         console.warn('Clear API error:', err);
       }
-      await clearAllData();
+      if (!clearedViaApi) {
+        await clearAllData();
+      }
       setShowConfirmClear(false);
       loadActiveSettings();
       showNotification('Datos reiniciados. La aplicación está lista en blanco.', 'success');

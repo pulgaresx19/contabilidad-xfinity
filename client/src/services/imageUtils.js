@@ -1,6 +1,13 @@
 // Utility for client-side image compression and conversion
 
-export async function compressImage(fileOrBlob, maxWidth = 1280, maxHeight = 1280, quality = 0.75) {
+export async function compressImage(
+  fileOrBlob,
+  maxWidth = 1280,
+  maxHeight = 1280,
+  quality = 0.75,
+  options = {}
+) {
+  const { upscaleSmallStrip = false, includeBlob = false } = options || {};
   return new Promise((resolve, reject) => {
     // If it's not an image file (e.g. application/pdf), preserve its dataUrl for IndexedDB
     if (fileOrBlob.type && !fileOrBlob.type.startsWith('image/')) {
@@ -18,22 +25,17 @@ export async function compressImage(fileOrBlob, maxWidth = 1280, maxHeight = 128
       img.onload = () => {
         let width = img.width;
         let height = img.height;
+        let finalQuality = quality;
 
-        // Upscale compact horizontal table strips (e.g. dispatch screenshots < 450px tall) so AI/OCR reads tiny 6px text crisply
-        if (height > 0 && height < 450 && width < 1600) {
+        // Upscale compact horizontal table strips ONLY when explicitly requested (e.g. dispatch screenshots for AI)
+        if (upscaleSmallStrip && height > 0 && height < 450 && width < 1600) {
           width = width * 2;
           height = height * 2;
-          quality = Math.max(quality, 0.92);
-        } else if (width > height) {
-          if (width > maxWidth) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          }
-        } else {
-          if (height > maxHeight) {
-            width = Math.round((width * maxHeight) / height);
-            height = maxHeight;
-          }
+          finalQuality = Math.max(quality, 0.92);
+        } else if (width > maxWidth || height > maxHeight) {
+          const ratio = Math.min(maxWidth / width, maxHeight / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
         }
 
         const canvas = document.createElement('canvas');
@@ -45,7 +47,12 @@ export async function compressImage(fileOrBlob, maxWidth = 1280, maxHeight = 128
         ctx.drawImage(img, 0, 0, width, height);
 
         const mimeType = 'image/jpeg';
-        const dataUrl = canvas.toDataURL(mimeType, quality);
+        const dataUrl = canvas.toDataURL(mimeType, finalQuality);
+
+        if (!includeBlob) {
+          resolve({ blob: fileOrBlob, dataUrl });
+          return;
+        }
 
         canvas.toBlob(
           (blob) => {
@@ -56,7 +63,7 @@ export async function compressImage(fileOrBlob, maxWidth = 1280, maxHeight = 128
             }
           },
           mimeType,
-          quality
+          finalQuality
         );
       };
       img.src = e.target.result;
@@ -178,6 +185,7 @@ export async function detectPriorityRowIndices(fileOrBlob) {
               rowIdx++;
             }
 
+            priorityIndices.totalRows = rowIdx;
             resolve(priorityIndices);
           } catch {
             resolve([]);

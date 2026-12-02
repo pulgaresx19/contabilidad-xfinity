@@ -1,10 +1,10 @@
 import * as localDb from './localDb';
-import { compressImage, dataUrlToBlob } from './imageUtils';
+import { compressImage, dataUrlToBlob, fileToDataUrl } from './imageUtils';
 import { recognizeDispatchSheet, parseDispatchLine } from './ocrService';
 import { getAuraCoreUrl } from './auraService';
 import { DEFAULT_RATE_CARD, normalizeRateCard } from '../utils/rateUtils';
 import { isAuraPinAuthorized } from '../utils/pinAuth';
-import { getLocalDateStr } from '../utils/dateUtils';
+import { getLocalDateStr, normalizeDateStr } from '../utils/dateUtils';
 
 // Save reference to native fetch
 const originalFetch = window.fetch;
@@ -23,65 +23,111 @@ export function initApiAdapter() {
     let url = typeof input === 'string' ? input : input.url;
     const method = (init.method || 'GET').toUpperCase();
 
-    // 1. Intercept /uploads/ files
+    // 1. Intercept /uploads/ files (usando cursor para no cargar todas las fotos a RAM + soporte para dispatch_sheets)
     if (url.startsWith('/uploads/')) {
       const filename = url.replace('/uploads/', '').split('?')[0];
       try {
         const db = await localDb.getDb();
-        const tx = db.transaction(['job_photos', 'monthly_expenses', 'dispatch_sheets'], 'readonly');
 
-        // Check job_photos
-        const photos = await new Promise((res) => {
-          const req = tx.objectStore('job_photos').getAll();
-          req.onsuccess = () => res(req.result || []);
-          req.onerror = () => res([]);
+        // Helper cursor search so we stop immediately upon finding the requested file
+        const findInStore = (storeName, matcher) =>
+          new Promise((resolve) => {
+            try {
+              const tx = db.transaction(storeName, 'readonly');
+              const req = tx.objectStore(storeName).openCursor();
+              req.onsuccess = (ev) => {
+                const cursor = ev.target.result;
+                if (!cursor) return resolve(null);
+                const hit = matcher(cursor.value);
+                if (hit) return resolve(hit);
+                cursor.continue();
+              };
+              req.onerror = () => resolve(null);
+            } catch (_) {
+              resolve(null);
+            }
+          });
+
+        // 1a. Check dispatch_sheets first if path starts with sheets/
+        if (filename.startsWith('sheets/')) {
+          const cleanSheet = filename.replace(/^sheets\//, '');
+          const sheetData = await findInStore('dispatch_sheets', (s) => {
+            if (!s?.photo_data) return null;
+            if (s.filename === filename || s.filename === cleanSheet || s.filename?.endsWith(cleanSheet)) {
+              return s.photo_data;
+            }
+            return null;
+          });
+          if (sheetData) {
+            const blob = dataUrlToBlob(sheetData);
+            return new Response(blob, {
+              status: 200,
+              headers: { 'Content-Type': blob.type || 'image/jpeg' }
+            });
+          }
+        }
+
+        // 1b. Check job_photos
+        const jobPhotoData = await findInStore('job_photos', (p) => {
+          if (p?.photo_data && (p.filename === filename || p.filename?.endsWith(filename))) {
+            return p.photo_data;
+          }
+          return null;
         });
-
-        const match = photos.find((p) => p.filename === filename || p.filename.endsWith(filename));
-        if (match && match.photo_data) {
-          const blob = dataUrlToBlob(match.photo_data);
+        if (jobPhotoData) {
+          const blob = dataUrlToBlob(jobPhotoData);
           return new Response(blob, {
             status: 200,
             headers: { 'Content-Type': blob.type || 'image/jpeg' }
           });
         }
 
-        // Check monthly_expenses (tickets y comprobantes de gastos)
-        const expenses = await new Promise((res) => {
-          const req = tx.objectStore('monthly_expenses').getAll();
-          req.onsuccess = () => res(req.result || []);
-          req.onerror = () => res([]);
-        });
-
+        // 1c. Check monthly_expenses (tickets y comprobantes de gastos)
         const cleanTarget = filename.replace(/^expenses\//, '');
-        for (const exp of expenses) {
-          if (!exp.receipt_photo || !exp.receipt_data) continue;
+        const expPhotoData = await findInStore('monthly_expenses', (exp) => {
+          if (!exp?.receipt_photo || !exp?.receipt_data) return null;
           let photoNames = [];
           let photoDataList = [];
-
           try {
             if (typeof exp.receipt_photo === 'string' && exp.receipt_photo.startsWith('[')) {
               photoNames = JSON.parse(exp.receipt_photo);
-              photoDataList = typeof exp.receipt_data === 'string' && exp.receipt_data.startsWith('[')
-                ? JSON.parse(exp.receipt_data)
-                : [exp.receipt_data];
+              photoDataList =
+                typeof exp.receipt_data === 'string' && exp.receipt_data.startsWith('[')
+                  ? JSON.parse(exp.receipt_data)
+                  : [exp.receipt_data];
             } else {
               photoNames = [exp.receipt_photo];
               photoDataList = [exp.receipt_data];
             }
-          } catch (e) {
+          } catch (_) {
             photoNames = [exp.receipt_photo];
             photoDataList = [exp.receipt_data];
           }
-
           const idx = photoNames.findIndex((name) => {
             if (!name) return false;
             const cleanName = String(name).replace(/^expenses\//, '');
             return cleanName === cleanTarget || name === filename || name.endsWith(cleanTarget);
           });
+          return idx !== -1 && photoDataList[idx] ? photoDataList[idx] : null;
+        });
+        if (expPhotoData) {
+          const blob = dataUrlToBlob(expPhotoData);
+          return new Response(blob, {
+            status: 200,
+            headers: { 'Content-Type': blob.type || 'image/jpeg' }
+          });
+        }
 
-          if (idx !== -1 && photoDataList[idx]) {
-            const blob = dataUrlToBlob(photoDataList[idx]);
+        // 1d. Fallback check dispatch_sheets if requested without sheets/ prefix
+        if (!filename.startsWith('sheets/')) {
+          const sheetData = await findInStore('dispatch_sheets', (s) => {
+            if (s?.photo_data && (s.filename === filename || s.filename?.endsWith(filename))) {
+              return s.photo_data;
+            }
+            return null;
+          });
+          if (sheetData) {
+            const blob = dataUrlToBlob(sheetData);
             return new Response(blob, {
               status: 200,
               headers: { 'Content-Type': blob.type || 'image/jpeg' }
@@ -102,7 +148,11 @@ export function initApiAdapter() {
 
         // --- SETTINGS RESET RATE CARD ---
         if (cleanUrl === '/api/settings/reset-rate-card' && method === 'POST') {
-          const updated = await localDb.updateSettings({ rate_card: DEFAULT_RATE_CARD });
+          const updated = await localDb.updateSettings({
+            rate_card: DEFAULT_RATE_CARD,
+            base_rate: '100.00',
+            bore_dw_bonus: '30.00'
+          });
           try { localStorage.setItem('xfinity_cached_settings', JSON.stringify(updated)); } catch (_) {}
           try {
             if (originalFetch) {
@@ -112,39 +162,31 @@ export function initApiAdapter() {
           return jsonResponse({ success: true, rate_card: DEFAULT_RATE_CARD, settings: updated });
         }
 
-        // --- WORKDAYS & MILEAGE ---
+        // --- WORKDAYS & MILEAGE (Almacenados en IndexedDB daily_workdays) ---
         if (cleanUrl === '/api/workdays' && method === 'GET') {
           const yearFilter = searchParams.get('year');
           const mergedMap = new Map();
 
-          // 1. Recolectar jornadas almacenadas en localStorage
-          try {
-            for (let i = 0; i < localStorage.length; i++) {
-              const k = localStorage.key(i);
-              if (k && k.startsWith('xfinity_workday_')) {
-                const raw = localStorage.getItem(k);
-                if (!raw) continue;
-                const parsed = JSON.parse(raw);
-                if (parsed && parsed.date) {
-                  mergedMap.set(parsed.date, parsed);
-                }
-              }
-            }
-          } catch (_) {}
+          // 1. Recolectar jornadas almacenadas en IndexedDB
+          const localList = await localDb.getAllWorkdaysLocal(yearFilter);
+          localList.forEach((row) => {
+            if (row && row.date) mergedMap.set(row.date, row);
+          });
 
           // 2. Sincronizar con backend SQLite si está disponible
           if (originalFetch) {
             try {
               const res = await originalFetch(input, init);
-              if (res.ok) {
+              const contentType = res.headers.get('content-type') || '';
+              if (res.ok && contentType.includes('application/json')) {
                 const rows = await res.json();
                 if (Array.isArray(rows)) {
-                  rows.forEach((row) => {
-                    if (row && row.date) {
+                  for (const row of rows) {
+                    if (row && row.date && !mergedMap.has(row.date)) {
                       mergedMap.set(row.date, row);
-                      try { localStorage.setItem(`xfinity_workday_${row.date}`, JSON.stringify(row)); } catch (_) {}
+                      await localDb.saveWorkdayLocal(row);
                     }
-                  });
+                  }
                 }
               }
             } catch (_) {}
@@ -161,19 +203,19 @@ export function initApiAdapter() {
         const workdayMatch = cleanUrl.match(/^\/api\/workdays\/([^/]+)$/);
         if (workdayMatch && method === 'GET') {
           const dateParam = workdayMatch[1];
-          let localWorkday = null;
-          try {
-            const cached = localStorage.getItem(`xfinity_workday_${dateParam}`);
-            if (cached) localWorkday = JSON.parse(cached);
-          } catch (_) {}
+          const localWorkday = await localDb.getWorkdayByDateLocal(dateParam);
+          if (localWorkday && localWorkday.status) {
+            return jsonResponse(localWorkday);
+          }
 
           if (originalFetch) {
             try {
               const res = await originalFetch(cleanUrl, init);
-              if (res.ok) {
+              const contentType = res.headers.get('content-type') || '';
+              if (res.ok && contentType.includes('application/json')) {
                 const data = await res.json();
                 if (data && data.status !== 'none') {
-                  try { localStorage.setItem(`xfinity_workday_${dateParam}`, JSON.stringify(data)); } catch (_) {}
+                  await localDb.saveWorkdayLocal(data);
                   return jsonResponse(data);
                 }
               }
@@ -184,45 +226,39 @@ export function initApiAdapter() {
 
         if (cleanUrl === '/api/workdays/start' && method === 'POST') {
           const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
-          let existing = {};
-          try {
-            existing = JSON.parse(localStorage.getItem(`xfinity_workday_${body.date}`) || '{}');
-          } catch (_) {}
+          const existing = (await localDb.getWorkdayByDateLocal(body.date)) || {};
 
           const existingExtra = Number(existing.extra_miles) || 0;
           const workdayRecord = {
             ...existing,
             date: body.date,
-            start_time: body.start_time || new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
-            start_latitude: body.start_latitude,
-            start_longitude: body.start_longitude,
-            start_address: body.start_address,
+            start_time: body.start_time || existing.start_time || new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
+            start_latitude: body.start_latitude ?? existing.start_latitude ?? null,
+            start_longitude: body.start_longitude ?? existing.start_longitude ?? null,
+            start_address: body.start_address || existing.start_address || null,
+            end_time: null,
+            end_latitude: null,
+            end_longitude: null,
+            end_address: null,
+            drive_miles: 0,
+            return_miles: 0,
+            return_minutes: 0,
             status: 'in_progress',
             extra_miles: existingExtra,
-            total_miles: Number(existing.total_miles) || existingExtra,
-            total_minutes: Number(existing.total_minutes) || 0
+            total_miles: existingExtra,
+            total_minutes: 0
           };
-          try { localStorage.setItem(`xfinity_workday_${body.date}`, JSON.stringify(workdayRecord)); } catch (_) {}
+          await localDb.saveWorkdayLocal(workdayRecord);
 
           if (originalFetch) {
-            try {
-              const res = await originalFetch(cleanUrl, init);
-              if (res.ok) {
-                const data = await res.json();
-                try { localStorage.setItem(`xfinity_workday_${body.date}`, JSON.stringify(data)); } catch (_) {}
-                return jsonResponse(data);
-              }
-            } catch (_) {}
+            try { originalFetch(cleanUrl, init).catch(() => {}); } catch (_) {}
           }
           return jsonResponse(workdayRecord);
         }
 
         if (cleanUrl === '/api/workdays/close' && method === 'POST') {
           const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
-          let existing = {};
-          try {
-            existing = JSON.parse(localStorage.getItem(`xfinity_workday_${body.date}`) || '{}');
-          } catch (_) {}
+          const existing = (await localDb.getWorkdayByDateLocal(body.date)) || {};
 
           const existingExtra = Number(existing.extra_miles) || 0;
           const driveM = Number(body.drive_miles) || 0;
@@ -237,35 +273,35 @@ export function initApiAdapter() {
             total_miles: finalTotalMiles,
             status: 'completed'
           };
-          try { localStorage.setItem(`xfinity_workday_${body.date}`, JSON.stringify(closedRecord)); } catch (_) {}
+          await localDb.saveWorkdayLocal(closedRecord);
 
           if (originalFetch) {
-            try {
-              const res = await originalFetch(cleanUrl, init);
-              if (res.ok) {
-                const data = await res.json();
-                try { localStorage.setItem(`xfinity_workday_${body.date}`, JSON.stringify(data)); } catch (_) {}
-                return jsonResponse(data);
-              }
-            } catch (_) {}
+            try { originalFetch(cleanUrl, init).catch(() => {}); } catch (_) {}
           }
           return jsonResponse(closedRecord);
         }
 
+        if (cleanUrl === '/api/workdays/adjust' && method === 'POST') {
+          const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
+          const adjusted = await localDb.adjustWorkdayLocal(body);
+          if (originalFetch) {
+            try { originalFetch(cleanUrl, init).catch(() => {}); } catch (_) {}
+          }
+          return jsonResponse(adjusted);
+        }
+
         if (cleanUrl === '/api/workdays/trip' && method === 'POST') {
           const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
-          let existing = {};
-          try {
-            existing = JSON.parse(localStorage.getItem(`xfinity_workday_${body.date}`) || '{}');
-          } catch (_) {}
+          const existing = (await localDb.getWorkdayByDateLocal(body.date)) || {};
 
           let trips = [];
           if (existing.extra_trips) {
             try { trips = typeof existing.extra_trips === 'string' ? JSON.parse(existing.extra_trips) : existing.extra_trips; } catch (_) { trips = []; }
           }
           const tripMiles = Number(body.miles) || 0;
+          const tripId = body.id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
           const newTrip = {
-            id: Date.now().toString(),
+            id: tripId,
             destination: body.destination || 'Viaje de logística / material',
             miles: tripMiles,
             trip_type: body.trip_type || 'round_trip',
@@ -279,7 +315,10 @@ export function initApiAdapter() {
           const newExtra = Number((prevExtra + tripMiles).toFixed(1));
           const driveMiles = Number(existing.drive_miles) || 0;
           const returnMiles = Number(existing.return_miles) || 0;
-          const totalMiles = Number((driveMiles + returnMiles + newExtra).toFixed(1));
+          const baseMiles = (driveMiles + returnMiles > 0)
+            ? (driveMiles + returnMiles)
+            : Math.max(0, (Number(existing.total_miles) || 0) - prevExtra);
+          const totalMiles = Number((baseMiles + newExtra).toFixed(1));
 
           const updatedRecord = {
             ...existing,
@@ -289,34 +328,33 @@ export function initApiAdapter() {
             total_miles: totalMiles,
             status: existing.status && existing.status !== 'none' ? existing.status : 'in_progress'
           };
-          try { localStorage.setItem(`xfinity_workday_${body.date}`, JSON.stringify(updatedRecord)); } catch (_) {}
+          await localDb.saveWorkdayLocal(updatedRecord);
 
           if (originalFetch) {
             try {
-              const res = await originalFetch(cleanUrl, init);
-              if (res.ok) {
-                const data = await res.json();
-                try { localStorage.setItem(`xfinity_workday_${body.date}`, JSON.stringify(data)); } catch (_) {}
-                return jsonResponse(data);
-              }
+              const forwardInit = {
+                ...(init || {}),
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+                body: JSON.stringify({ ...body, id: tripId, minutes: newTrip.minutes })
+              };
+              originalFetch(cleanUrl, forwardInit).catch(() => {});
             } catch (_) {}
           }
-          return jsonResponse(updatedRecord);
+          return jsonResponse({ ...updatedRecord, added_trip_id: tripId });
         }
 
         const deleteTripMatch = cleanUrl.match(/^\/api\/workdays\/trip\/([^/]+)\/([^/]+)$/);
         if (deleteTripMatch && method === 'DELETE') {
           const dateParam = decodeURIComponent(deleteTripMatch[1]);
           const tripIdParam = decodeURIComponent(deleteTripMatch[2]);
-          let existing = {};
-          try {
-            existing = JSON.parse(localStorage.getItem(`xfinity_workday_${dateParam}`) || '{}');
-          } catch (_) {}
+          const existing = (await localDb.getWorkdayByDateLocal(dateParam)) || {};
 
           let trips = [];
           if (existing.extra_trips) {
             try { trips = typeof existing.extra_trips === 'string' ? JSON.parse(existing.extra_trips) : existing.extra_trips; } catch (_) { trips = []; }
           }
+          const prevExtra = Number(existing.extra_miles) || trips.reduce((sum, t) => sum + (Number(t.miles) || 0), 0);
           const filteredTrips = trips.filter((t, idx) => {
             if (tripIdParam.startsWith('idx_')) {
               return `idx_${idx}` !== tripIdParam;
@@ -327,7 +365,10 @@ export function initApiAdapter() {
           const newExtra = Number(filteredTrips.reduce((sum, t) => sum + (Number(t.miles) || 0), 0).toFixed(1));
           const driveMiles = Number(existing.drive_miles) || 0;
           const returnMiles = Number(existing.return_miles) || 0;
-          const totalMiles = Number((driveMiles + returnMiles + newExtra).toFixed(1));
+          const baseMiles = (driveMiles + returnMiles > 0)
+            ? (driveMiles + returnMiles)
+            : Math.max(0, (Number(existing.total_miles) || 0) - prevExtra);
+          const totalMiles = Number((baseMiles + newExtra).toFixed(1));
           const nextStatus = (!existing.start_time && filteredTrips.length === 0) ? 'none' : (existing.status || 'in_progress');
 
           const updatedRecord = {
@@ -338,17 +379,10 @@ export function initApiAdapter() {
             total_miles: totalMiles,
             status: nextStatus
           };
-          try { localStorage.setItem(`xfinity_workday_${dateParam}`, JSON.stringify(updatedRecord)); } catch (_) {}
+          await localDb.saveWorkdayLocal(updatedRecord);
 
           if (originalFetch) {
-            try {
-              const res = await originalFetch(cleanUrl, init);
-              if (res.ok) {
-                const data = await res.json();
-                try { localStorage.setItem(`xfinity_workday_${dateParam}`, JSON.stringify(data)); } catch (_) {}
-                return jsonResponse(data);
-              }
-            } catch (_) {}
+            try { originalFetch(cleanUrl, init).catch(() => {}); } catch (_) {}
           }
           return jsonResponse(updatedRecord);
         }
@@ -408,16 +442,34 @@ export function initApiAdapter() {
         }
 
         // --- SINGLE ORDER & ACTIONS ---
-        const orderMatch = cleanUrl.match(/^\/api\/orders\/(\d+)(\/.*)?$/);
-        if (orderMatch) {
-          const orderId = orderMatch[1];
+        const orderMatch = cleanUrl.match(/^\/api\/orders\/([^/]+)(\/.*)?$/);
+        if (orderMatch && orderMatch[1] !== 'reorder-route' && orderMatch[1] !== 'geocode-all') {
+          const orderId = decodeURIComponent(orderMatch[1]);
           const subAction = orderMatch[2] || '';
+
+          // Espejo al servidor de la PC: usar el número de trabajo (job_id), nunca el ID interno del teléfono,
+          // porque los IDs del teléfono y del servidor pueden no coincidir y se tocaría otro trabajo.
+          let cachedSyncUrl;
+          const getServerSyncUrl = async () => {
+            if (cachedSyncUrl !== undefined) return cachedSyncUrl;
+            try {
+              const o = await localDb.getOrderById(orderId);
+              cachedSyncUrl = o && o.job_id ? `/api/orders/${encodeURIComponent(o.job_id)}${subAction}` : null;
+            } catch (_) { cachedSyncUrl = null; }
+            return cachedSyncUrl;
+          };
+          const forwardToServer = async (overrideInit) => {
+            const url = await getServerSyncUrl();
+            if (!url || !originalFetch) return null;
+            return originalFetch(url, overrideInit || init);
+          };
 
           // /api/orders/:id/coords
           if (subAction === '/coords' && method === 'PATCH') {
             const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
+            await getServerSyncUrl();
             await localDb.updateOrder(orderId, { latitude: body.latitude, longitude: body.longitude });
-            try { await originalFetch(input, init); } catch (e) {}
+            try { await forwardToServer(); } catch (e) {}
             return jsonResponse({ success: true });
           }
 
@@ -425,7 +477,7 @@ export function initApiAdapter() {
           if (subAction === '/adjust' && method === 'POST') {
             const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
             const updated = await localDb.adjustOrder(orderId, body.manual_adjustment, body.adjustment_reason);
-            try { originalFetch(input, init).catch(() => {}); } catch (e) {}
+            try { forwardToServer().catch(() => {}); } catch (e) {}
             return jsonResponse({ success: true, order: updated });
           }
 
@@ -433,16 +485,17 @@ export function initApiAdapter() {
           if (subAction === '/whatsapp-shared') {
             const body = init.body ? (typeof init.body === 'string' ? JSON.parse(init.body) : init.body) : {};
             const updated = await localDb.setWhatsappShared(orderId, body.shared !== undefined ? body.shared : true);
-            try { originalFetch(input, init).catch(() => {}); } catch (e) {}
+            try { forwardToServer().catch(() => {}); } catch (e) {}
             return jsonResponse({ success: true, order: updated });
           }
 
           // /api/orders/:id/reactivate (Reset a Pendiente desde cero: borrar fotos y reporte)
           if (subAction === '/reactivate' && method === 'POST') {
+            await getServerSyncUrl();
             const updated = await localDb.reactivateOrder(orderId);
             try {
-              if (originalFetch) {
-                await originalFetch(input, init);
+              {
+                await forwardToServer();
               }
             } catch (netErr) {
               console.warn('Network sync for reactivate failed (offline mode):', netErr);
@@ -454,18 +507,7 @@ export function initApiAdapter() {
           if (subAction === '/photos' && method === 'GET') {
             const localOrder = await localDb.getOrderById(orderId);
             const localPhotos = Array.isArray(localOrder?.photos) ? localOrder.photos : [];
-            if (localPhotos.length > 0) {
-              return jsonResponse({ photos: localPhotos });
-            }
-            try {
-              const netRes = await originalFetch(input, init);
-              if (netRes && netRes.ok) {
-                const netData = await netRes.json();
-                if (netData && Array.isArray(netData.photos)) {
-                  return jsonResponse({ photos: netData.photos });
-                }
-              }
-            } catch (_) {}
+            // Solo fotos del teléfono: mezclar fotos del servidor (con otros IDs) podía borrar fotos de otro trabajo
             return jsonResponse({ photos: localPhotos });
           }
 
@@ -482,8 +524,11 @@ export function initApiAdapter() {
 
               for (const file of allFiles) {
                 if (file && file.size > 0) {
-                  // Compress photo in client
-                  const { dataUrl } = await compressImage(file, 1280, 1280, 0.75);
+                  // Evitar doble recompresión JPEG si la foto ya salió estampada y comprimida a 1280px q0.75
+                  const isAlreadyStamped = /-stamped\.jpe?g$/i.test(file.name || '') && file.size <= 650 * 1024;
+                  const dataUrl = isAlreadyStamped
+                    ? await fileToDataUrl(file)
+                    : (await compressImage(file, 1280, 1280, 0.75)).dataUrl;
                   const ext = (file.name || 'photo.jpg').split('.').pop();
                   const filename = `job-${Date.now()}-${Math.round(Math.random() * 1e9)}.${ext}`;
 
@@ -499,7 +544,7 @@ export function initApiAdapter() {
             }
 
             // Sincronizar también al servidor Express en segundo plano
-            try { originalFetch(input, init).catch(() => {}); } catch (_) {}
+            try { forwardToServer().catch(() => {}); } catch (_) {}
 
             return jsonResponse({ success: true, photos: uploadedPhotos });
           }
@@ -512,14 +557,16 @@ export function initApiAdapter() {
               return jsonResponse(order);
             } else if (method === 'PUT') {
               const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
+              await getServerSyncUrl();
               const updated = await localDb.updateOrder(orderId, body);
-              try { originalFetch(input, init).catch(() => {}); } catch (e) {}
+              try { forwardToServer().catch(() => {}); } catch (e) {}
               return jsonResponse(updated);
             } else if (method === 'DELETE') {
+              await getServerSyncUrl();
               await localDb.deleteOrder(orderId);
               try {
-                if (originalFetch) {
-                  await originalFetch(input, init);
+                {
+                  await forwardToServer();
                 }
               } catch (netErr) {}
               return jsonResponse({ success: true });
@@ -532,11 +579,8 @@ export function initApiAdapter() {
         if (photoMatch && method === 'DELETE') {
           const photoId = photoMatch[1];
           await localDb.deletePhoto(photoId);
-          try {
-            if (originalFetch) {
-              await originalFetch(input, init);
-            }
-          } catch (netErr) {}
+          // No se reenvía al servidor: el ID de foto del teléfono no es el mismo que el del servidor
+          // (reenviarlo podía borrar la foto de otro trabajo en la copia de la PC).
           return jsonResponse({ success: true });
         }
 
@@ -555,7 +599,7 @@ export function initApiAdapter() {
                       receipt_filename: w.receipt_filename || null,
                       audit_summary: w.audit_summary || null
                     };
-                    await localDb.saveWeekReceipt(w.key, backendReceipts[w.key]);
+                    await localDb.saveWeekReceipt(w.key, backendReceipts[w.key], { onlyIfMissing: true });
                   }
                 }
               }
@@ -599,6 +643,7 @@ export function initApiAdapter() {
               cable_type: o.cable_type,
               bore_type: o.bore_type,
               road_bore_ft: o.road_bore_ft || 0,
+              is_direct_bury: o.is_direct_bury ? 1 : 0,
               rate_calculated: o.rate_calculated,
               manual_adjustment: o.manual_adjustment,
               total_rate: Number(o.rate_calculated || 0)
@@ -685,7 +730,7 @@ export function initApiAdapter() {
                       receipt_filename: w.receipt_filename || null,
                       audit_summary: w.audit_summary || null
                     };
-                    await localDb.saveWeekReceipt(w.key, backendReceipts[w.key]);
+                    await localDb.saveWeekReceipt(w.key, backendReceipts[w.key], { onlyIfMissing: true });
                   }
                 }
               }
@@ -728,7 +773,7 @@ export function initApiAdapter() {
             let expenseData = {};
 
             if (formData instanceof FormData) {
-              const dateVal = formData.get('expense_date') || getLocalDateStr();
+              const dateVal = normalizeDateStr(formData.get('expense_date')) || getLocalDateStr();
               const catVal = formData.get('category') || 'Combustible Van';
               const typeVal = formData.get('expense_type') || (
                 [
@@ -790,9 +835,11 @@ export function initApiAdapter() {
               console.warn('Network sync for expense failed (offline mode):', netErr);
             }
 
+            // El ID local lo asigna siempre el teléfono (evita que un ID del servidor pise otro gasto local)
             if (serverCreated && serverCreated.id) {
-              expenseData.id = serverCreated.id;
+              expenseData.server_id = serverCreated.id;
             }
+            delete expenseData.id;
             if (serverCreated && serverCreated.receipt_photo) {
               expenseData.receipt_photo = serverCreated.receipt_photo;
             }
@@ -805,10 +852,13 @@ export function initApiAdapter() {
         const expDeleteMatch = cleanUrl.match(/^\/api\/expenses\/(\d+)$/);
         if (expDeleteMatch && method === 'DELETE') {
           const expId = expDeleteMatch[1];
+          const localExp = await localDb.getExpenseById(expId).catch(() => null);
           await localDb.deleteExpense(expId);
           try {
-            if (originalFetch) {
-              await originalFetch(`/api/expenses/${expId}`, { method: 'DELETE' });
+            // Al servidor solo se le envía SU propio ID (nunca el ID local, que podría ser otro gasto allá)
+            const serverId = localExp?.server_id;
+            if (originalFetch && serverId) {
+              await originalFetch(`/api/expenses/${serverId}`, { method: 'DELETE' });
             }
           } catch (netErr) {}
           return jsonResponse({ success: true });
@@ -819,7 +869,7 @@ export function initApiAdapter() {
           const formData = init.body;
           if (formData instanceof FormData) {
             const sheetFile = formData.get('sheetPhoto') || formData.get('sheet_photo');
-            const sheetDate = formData.get('sheetDate') || formData.get('sheet_date') || new Date().toISOString().split('T')[0];
+            const sheetDate = normalizeDateStr(formData.get('sheetDate') || formData.get('sheet_date')) || getLocalDateStr();
             const techId = formData.get('techId') || formData.get('tech_id') || 'Javier (P0G1)';
 
             if (!sheetFile) {
@@ -944,10 +994,10 @@ export function initApiAdapter() {
           return jsonResponse(sheet || null);
         }
 
-        const sheetDeleteMatch = cleanUrl.match(/^\/api\/dispatch-sheets\/(\d+)$/);
+        const sheetDeleteMatch = cleanUrl.match(/^\/api\/dispatch-sheets\/(.+)$/);
         if (sheetDeleteMatch && method === 'DELETE') {
-          const sheetId = sheetDeleteMatch[1];
-          await localDb.deleteDispatchSheet(sheetId);
+          const sheetIdOrFilename = decodeURIComponent(sheetDeleteMatch[1]);
+          await localDb.deleteDispatchSheet(sheetIdOrFilename);
           try { originalFetch(input, init).catch(() => {}); } catch (_) {}
           return jsonResponse({ success: true });
         }

@@ -28,8 +28,18 @@ const getFallbackToken = () => {
 
 export const MAPBOX_TOKEN = import.meta?.env?.VITE_MAPBOX_TOKEN || getFallbackToken();
 
+// Caché en memoria (hasta 250 direcciones) para evitar llamadas repetidas a Mapbox en la misma sesión
+const geocodeCache = new Map();
+function setGeocodeCache(key, value) {
+  if (geocodeCache.size >= 250) {
+    const firstKey = geocodeCache.keys().next().value;
+    geocodeCache.delete(firstKey);
+  }
+  geocodeCache.set(key, value);
+}
+
 /**
- * Detects the US state abbreviation (IL, IN, MI) from address, city, and zip code.
+ * Detects the US state abbreviation (IL, IN, MI, or explicit 2-letter US state) from address, city, and zip code.
  */
 export function detectOrderState(address = '', city = '', zipCode = '') {
   const cleanAddr = String(address || '').trim();
@@ -42,7 +52,13 @@ export function detectOrderState(address = '', city = '', zipCode = '') {
   if (/^4[67]\d{3}/.test(cleanZip)) return 'IN';
   if (/^4[89]\d{3}/.test(cleanZip)) return 'MI';
 
-  // 2. Check city / state keywords
+  // 2. Check explicit 2-letter US state abbreviation if written in address/city (e.g., ", FL" or "TX 75001")
+  const explicitStateMatch = combined.match(/(?:,\s*|\s+)([A-Z]{2})(?:\s+\d{5})?$/);
+  if (explicitStateMatch && US_STATES.has(explicitStateMatch[1])) {
+    return explicitStateMatch[1];
+  }
+
+  // 3. Check Midwest city / state keywords
   if (/\b(IL|ILLINOIS|SKOKIE|CHICAGO|EVANSTON|NILES|LINCOLNWOOD|MORTON GROVE|DES PLAINES|PARK RIDGE|GLENVIEW|WILMETTE|WINNETKA|NORTHBROOK|OAK PARK|CICERO|BERWYN|SCHAUMBURG|ARLINGTON HEIGHTS|MOUNT PROSPECT|PALATINE|WAUKEGAN|ELGIN|AURORA|JOLIET|NAPERVILLE|WHEATON)\b/i.test(combined)) {
     return 'IL';
   }
@@ -53,21 +69,27 @@ export function detectOrderState(address = '', city = '', zipCode = '') {
     return 'IN';
   }
 
+  // 4. If a non-Midwest 5-digit ZIP is present (e.g. Florida 33131, Texas 75001), do NOT force 'IN'
+  if (/^\d{5}/.test(cleanZip)) {
+    return '';
+  }
+
   // Default to IL when city is empty (default Skokie area) or IN otherwise
   return cleanCity ? 'IN' : 'IL';
 }
 
 /**
  * Builds an external Turn-by-Turn GPS navigation URL (Google Maps or Waze)
- * with the dynamically detected state (IL, IN, MI) instead of hardcoded IN.
+ * with the dynamically detected state instead of blindly forcing IN.
  */
 export function buildNavigationUrl(order, appType = 'google') {
   if (!order) return '#';
   const state = detectOrderState(order.address, order.city, order.zip_code);
-  const defaultCity = state === 'IL' ? 'Skokie' : 'Elkhart';
+  const defaultCity = state === 'IL' ? 'Skokie' : (state === 'IN' ? 'Elkhart' : '');
   const city = (order.city || defaultCity).trim();
   const zip = (order.zip_code || '').trim();
-  const fullAddr = `${order.address || ''}, ${city}, ${state}${zip ? ' ' + zip : ''}`.trim();
+  const stateZip = [state, zip].filter(Boolean).join(' ');
+  const fullAddr = [order.address || '', city, stateZip].filter(Boolean).join(', ').trim();
   const enc = encodeURIComponent(fullAddr);
 
   if (appType === 'waze') {
@@ -78,41 +100,58 @@ export function buildNavigationUrl(order, appType = 'google') {
 
 /**
  * Resolves an address to precise [lat, lng] coordinates using Mapbox Geocoding v5 API.
- * Includes proximity bias for Skokie/Chicago, IL and Elkhart/Goshen, IN.
+ * Includes in-memory cache, relevance & house-number verification, and proximity bias.
  */
 export async function geocodeAddressWithMapbox(address, city = '', zipCode = '') {
   if (!address || typeof address !== 'string' || !address.trim()) return null;
-  
+
   const cleanAddr = address.trim();
   const cleanCity = (city || '').trim();
   const cleanZip = (zipCode || '').trim();
+  const cacheKey = `${cleanAddr}|${cleanCity}|${cleanZip}`.toLowerCase();
+
+  if (geocodeCache.has(cacheKey)) {
+    return geocodeCache.get(cacheKey);
+  }
 
   // Detect state context
   const state = detectOrderState(cleanAddr, cleanCity, cleanZip);
 
   let effectiveCity = cleanCity;
   if (!effectiveCity) {
-    effectiveCity = state === 'IL' ? 'Skokie' : 'Elkhart';
+    effectiveCity = state === 'IL' ? 'Skokie' : (state === 'IN' ? 'Elkhart' : '');
   }
 
+  // Extraer número de casa de entrada para validar falsos positivos (ej. calle inexistente que Mapbox degrada a nombre de calle)
+  const inputHouseMatch = cleanAddr.match(/^(\d+[A-Z]?)\b/i);
+  const inputHouseNum = inputHouseMatch ? inputHouseMatch[1].toUpperCase() : null;
+
   const queries = [];
-  // 1. Direct if already formatted
   if (cleanAddr.includes(',') || /\b(IL|IN|MI|USA)\b/i.test(cleanAddr)) {
     queries.push(cleanAddr + (cleanAddr.includes('USA') ? '' : ', USA'));
   }
-  // 2. Full structured with city, state, zip
-  queries.push(`${cleanAddr}, ${effectiveCity}, ${state} ${cleanZip}, USA`.trim());
-  // 3. Address with city and state
-  queries.push(`${cleanAddr}, ${effectiveCity}, ${state}, USA`.trim());
-  // 4. Address only with USA
-  queries.push(`${cleanAddr}, USA`.trim());
+  const structuredFull = [cleanAddr, effectiveCity, [state, cleanZip].filter(Boolean).join(' '), 'USA'].filter(Boolean).join(', ');
+  queries.push(structuredFull);
+  if (effectiveCity && state) {
+    queries.push(`${cleanAddr}, ${effectiveCity}, ${state}, USA`);
+  }
+  // Solo consultar dirección sola con USA si no se especificó ciudad (evita saltar a otra ciudad del mismo estado)
+  if (!cleanCity) {
+    queries.push(`${cleanAddr}, USA`);
+  }
 
-  const proximity = state === 'IL' ? '-87.7345,42.0335' : '-85.9766,41.6820';
+  const uniqueQueries = Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean)));
+  const proximity = state === 'IL'
+    ? '&proximity=-87.7345,42.0335'
+    : (state === 'IN' || state === 'MI' ? '&proximity=-85.9766,41.6820' : '');
   let cityLevelFallback = null;
 
-  for (const q of queries) {
+  const cleanZip5 = cleanZip.slice(0, 5);
+  const normCity = cleanCity.toUpperCase();
+
+  for (const q of uniqueQueries) {
     try {
-      const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(q)}.json?access_token=${MAPBOX_TOKEN}&country=US&proximity=${proximity}&limit=1`;
+      const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(q)}.json?access_token=${MAPBOX_TOKEN}&country=US${proximity}&limit=1`;
       const res = await fetch(url);
       if (res.ok) {
         const data = await res.json();
@@ -120,16 +159,28 @@ export async function geocodeAddressWithMapbox(address, city = '', zipCode = '')
           const feat = data.features[0];
           const [lng, lat] = feat.center;
           const placeTypes = Array.isArray(feat.place_type) ? feat.place_type : [];
-          const isExactStreet = placeTypes.includes('address') || placeTypes.includes('poi') || Boolean(feat.address);
+          const relevance = typeof feat.relevance === 'number' ? feat.relevance : 1;
+          const placeUpper = String(feat.place_name || '').toUpperCase();
+          const hasExactType = placeTypes.includes('address') || placeTypes.includes('poi') || Boolean(feat.address);
+          const returnedAddr = feat.address ? String(feat.address).toUpperCase() : null;
+          // Verificar que no haya saltado a otra ciudad/ZIP distinta a la solicitada
+          const cityOrZipMatches =
+            (!normCity && !cleanZip5) ||
+            (normCity && placeUpper.includes(normCity)) ||
+            (cleanZip5 && placeUpper.includes(cleanZip5));
+          const houseNumberOk = !inputHouseNum || (returnedAddr && (returnedAddr === inputHouseNum || (returnedAddr.length >= 1 && /^\d+$/.test(returnedAddr) && inputHouseNum.startsWith(returnedAddr) && /^[A-Z]$/.test(inputHouseNum.slice(returnedAddr.length)))));
+          const isExactStreet = hasExactType && relevance >= 0.72 && houseNumberOk && cityOrZipMatches;
 
           if (isExactStreet) {
-            return {
+            const exactRes = {
               latitude: lat,
               longitude: lng,
               displayName: feat.place_name,
               isApproximate: false
             };
-          } else if (!cityLevelFallback) {
+            setGeocodeCache(cacheKey, exactRes);
+            return exactRes;
+          } else if (!cityLevelFallback && cityOrZipMatches) {
             cityLevelFallback = {
               latitude: lat,
               longitude: lng,
@@ -144,22 +195,39 @@ export async function geocodeAddressWithMapbox(address, city = '', zipCode = '')
     }
   }
 
-  // Open Geocoder fallback (Photon / OSM) - 100% free, zero token required
+  // Open Geocoder fallback (Photon / OSM) restringido al bounding box de Estados Unidos
   try {
-    const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(`${cleanAddr} ${effectiveCity} ${state}`)}&limit=1`;
+    const photonQ = [cleanAddr, effectiveCity, state, cleanZip].filter(Boolean).join(' ');
+    const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(photonQ)}&bbox=-125.0,24.0,-66.0,50.0&limit=1`;
     const pRes = await fetch(photonUrl);
     if (pRes.ok) {
       const pData = await pRes.json();
       if (pData.features && pData.features.length > 0) {
         const feat = pData.features[0];
         const [lng, lat] = feat.geometry.coordinates;
-        const hasStreet = Boolean(feat.properties?.street || feat.properties?.housenumber);
-        return {
+        const propHouse = feat.properties?.housenumber ? String(feat.properties.housenumber).toUpperCase() : null;
+        const propCity = String(feat.properties?.city || feat.properties?.town || feat.properties?.village || '').toUpperCase();
+        const propZip = String(feat.properties?.postcode || '').slice(0, 5);
+        // Solo ciudad o ZIP confirman la ubicación exacta (el estado solo no basta: cualquier punto del estado pasaría)
+        const photonLocationMatches =
+          (!normCity && !cleanZip5) ||
+          (normCity && propCity.includes(normCity)) ||
+          (cleanZip5 && propZip === cleanZip5);
+        const hasStreet = Boolean(
+          feat.properties?.street &&
+          photonLocationMatches &&
+          (!inputHouseNum || propHouse === inputHouseNum)
+        );
+        const photonResult = {
           latitude: lat,
           longitude: lng,
           displayName: [feat.properties?.housenumber, feat.properties?.street, feat.properties?.city, feat.properties?.state].filter(Boolean).join(', ') || feat.properties?.name || `${effectiveCity}, ${state}`,
           isApproximate: !hasStreet
         };
+        if (!photonResult.isApproximate) {
+          setGeocodeCache(cacheKey, photonResult);
+        }
+        return photonResult;
       }
     }
   } catch (e) {
@@ -170,7 +238,7 @@ export async function geocodeAddressWithMapbox(address, city = '', zipCode = '')
     return cityLevelFallback;
   }
 
-  // Safe Fallback based on state center so pin and route ALWAYS show
+  // Safe Fallback based on state center so pin and route ALWAYS show (marked approximate -> never saved to DB!)
   const baseLat = state === 'IL' ? 42.03359 : 41.681995;
   const baseLng = state === 'IL' ? -87.73455 : -85.97667;
   const jitterLat = (Math.random() - 0.5) * 0.006;
@@ -179,7 +247,7 @@ export async function geocodeAddressWithMapbox(address, city = '', zipCode = '')
   return {
     latitude: baseLat + jitterLat,
     longitude: baseLng + jitterLng,
-    displayName: `${effectiveCity}, ${state} (Aprox)`,
+    displayName: `${effectiveCity || 'Zona'}, ${state || 'US'} (Aprox)`,
     isApproximate: true
   };
 }
@@ -262,9 +330,9 @@ export async function searchAddressSuggestions(query, options = {}) {
     console.warn('Mapbox address autocomplete search failed:', err.message);
   }
 
-  // Open Photon Autocomplete Fallback (100% token-free)
+  // Open Photon Autocomplete Fallback (100% token-free, US bbox)
   try {
-    const pUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(cleanQ)}&limit=5`;
+    const pUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(cleanQ)}&bbox=-125.0,24.0,-66.0,50.0&limit=5`;
     const pRes = await fetch(pUrl);
     if (pRes.ok) {
       const pData = await pRes.json();

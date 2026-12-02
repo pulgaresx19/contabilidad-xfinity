@@ -77,7 +77,7 @@ function splitDataUrl(dataUrl, fallbackMime = 'image/jpeg') {
 export async function fileToInlineImage(fileOrBlob) {
   if (!fileOrBlob) return null;
   try {
-    const compressed = await compressImage(fileOrBlob, 2048, 2048, 0.85);
+    const compressed = await compressImage(fileOrBlob, 2048, 2048, 0.85, { upscaleSmallStrip: true });
     const dataUrl = compressed?.dataUrl || (await fileToDataUrl(fileOrBlob));
     return splitDataUrl(dataUrl, fileOrBlob.type || 'image/jpeg');
   } catch {
@@ -171,7 +171,7 @@ export function buildLocalOrdersSummary(orders = [], summaryData = null) {
       drop_footage: o.drop_footage || 0,
       cable_type: o.cable_type || 'RG-6',
       bore_type: o.bore_type || 'N',
-      rate_calculated: o.rate_calculated || 100,
+      rate_calculated: o.rate_calculated ?? 100,
       status: o.status || 'Pendiente',
       payment_status: o.payment_status || 'Pendiente'
     }))

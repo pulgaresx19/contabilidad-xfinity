@@ -151,11 +151,11 @@ export function calculateMinutesBetween(startTimeStr, endTimeStr) {
   if (!startTimeStr) return 0;
   try {
     const parseTime = (str) => {
-      const match = str.match(/(\d+):(\d+)(?:\s*(AM|PM))?/i);
+      const match = String(str || '').match(/(\d+):(\d+)(?:\s*([ap])\.?\s*m\.?)?/i);
       if (!match) return null;
       let hours = parseInt(match[1], 10);
       const minutes = parseInt(match[2], 10);
-      const ampm = match[3] ? match[3].toUpperCase() : null;
+      const ampm = match[3] ? `${match[3].toUpperCase()}M` : null;
       if (ampm === 'PM' && hours < 12) hours += 12;
       if (ampm === 'AM' && hours === 12) hours = 0;
       return hours * 60 + minutes;

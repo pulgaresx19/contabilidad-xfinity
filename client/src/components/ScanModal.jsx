@@ -172,8 +172,13 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
         }),
         detectPriorityRowIndices(file).catch(() => [])
       ]);
-      priorityRowIndices = Array.isArray(detectedRedRows) ? detectedRedRows : [];
       ordersFound = auraRes?.data?.orders || [];
+      const rawRedRows = Array.isArray(detectedRedRows) ? detectedRedRows : [];
+      // Si la tabla tenía 1 fila de encabezado además de las órdenes, desplazar los índices en -1 para evitar desfase
+      const hasHeaderRow = typeof rawRedRows.totalRows === 'number' && rawRedRows.totalRows === ordersFound.length + 1;
+      priorityRowIndices = hasHeaderRow
+        ? rawRedRows.map((rIdx) => rIdx - 1).filter((rIdx) => rIdx >= 0)
+        : rawRedRows;
       if (ordersFound.length === 0 && auraRes?.data?.record?.direccion) {
         const rec = auraRes.data.record;
         ordersFound = [{
@@ -234,7 +239,8 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
           cable_type: 'RG-6',
           bore_type: 'N',
           obstacles: 'N',
-          rate_calculated: 100,
+          is_direct_bury: 0,
+          rate_calculated: calcOrderRate(100, 'N', false, 0),
           status: 'Pendiente',
           payment_status: 'Pendiente',
           raw_notes: ''
@@ -279,17 +285,17 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
           const rawBoreSrc = (o.bore_type && o.bore_type !== 'N') ? String(o.bore_type) : (rawNotesStr.match(/B[O0]RE[:\s.\-_]*([^/\n\r]+?)(?=\/|\bTEMP|\bObst|\bPrem|\bNBR|$)/i)?.[1] || String(o.bore_type || 'N'));
           const s = rawBoreSrc.toUpperCase();
           const parts = [];
-          const swM = s.match(/(?:SW|SV|SIDEWALK)[:\s.\-_]*(\d+)?/);
+          const swM = s.match(/\b(?:SW|SV|SIDEWALK)[:\s.\-_]*(\d+)?/);
           if (swM) {
             const qty = swM[1] ? parseInt(swM[1], 10) : 1;
             if (qty > 0) parts.push(`SW:${qty}`);
           }
-          const dwM = s.match(/(?:DW|DV|DRIVEWAY)[:\s.\-_]*(\d+)?/);
+          const dwM = s.match(/\b(?:DW|DV|DRIVEWAY)[:\s.\-_]*(\d+)?/);
           if (dwM) {
             const qty = dwM[1] ? parseInt(dwM[1], 10) : 1;
             if (qty > 0) parts.push(`DW:${qty}`);
           }
-          const rdM = s.match(/(?:RD|ROAD)[:\s.\-_]*(\d+)?/);
+          const rdM = s.match(/\b(?:RD|ROAD)[:\s.\-_]*(\d+)?/);
           if (rdM) {
             const qty = rdM[1] ? parseInt(rdM[1], 10) : 1;
             if (qty > 0) parts.push(`RD:${qty}`);
@@ -329,9 +335,10 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
             return obsList.length > 0 ? obsList.join(',') : (o.obstacles || 'N');
           })(),
           is_temp: o.is_temp ? 1 : (/TEMP[:\s.\-_]*Y/i.test(rawNotesStr) ? 1 : 0),
+          is_direct_bury: o.is_direct_bury ? 1 : 0,
           premise_access: detectedPremise,
           neighbor_notice: detectedNeighbor,
-          rate_calculated: calcOrderRate(o.drop_footage, normalizedBore, false, parsedRoadFt),
+          rate_calculated: calcOrderRate(o.drop_footage, normalizedBore, Boolean(o.is_direct_bury), parsedRoadFt),
           status: 'Pendiente',
           payment_status: 'Pendiente',
           raw_notes: cleanRawNotes(rawNotesStr) || (rawNotesStr && !/^(?:N|NO|NONE|NULL)$/i.test(rawNotesStr.trim()) ? rawNotesStr.trim() : '')
@@ -342,7 +349,7 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
       originalScanOrdersRef.current = [...mappedOrders];
       setScanRouteMode('none');
 
-      // Pre-geocodificación en segundo plano sin bloquear la UI para respuesta instantánea (0 ms) en "Más cercano" / "Más lejano"
+      // Pre-geocodificación en segundo plano (nunca guarda coordenadas aproximadas ni pisa direcciones editadas por el usuario)
       Promise.all(
         mappedOrders.map(async (ord) => {
           if (ord.latitude && ord.longitude) return ord;
@@ -350,7 +357,7 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
             const geo = await geocodeAddressWithMapbox(ord.address, ord.city, ord.zip_code);
             const lat = geo?.latitude ?? geo?.lat;
             const lng = geo?.longitude ?? geo?.lng;
-            if (lat && lng) {
+            if (lat && lng && !geo?.isApproximate) {
               return { ...ord, latitude: lat, longitude: lng };
             }
           } catch (_) {}
@@ -360,7 +367,8 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
         setExtractedOrders((current) => {
           return current.map((currOrd) => {
             const match = withCoords.find(c => (c._tempId && c._tempId === currOrd._tempId) || (c.job_id && c.job_id === currOrd.job_id));
-            if (match?.latitude && match?.longitude && (!currOrd.latitude || !currOrd.longitude)) {
+            const sameAddr = match && currOrd.address === match.address && currOrd.city === match.city;
+            if (sameAddr && match?.latitude && match?.longitude && (!currOrd.latitude || !currOrd.longitude)) {
               return { ...currOrd, latitude: match.latitude, longitude: match.longitude };
             }
             return currOrd;
@@ -369,7 +377,8 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
         if (originalScanOrdersRef.current) {
           originalScanOrdersRef.current = originalScanOrdersRef.current.map((origOrd) => {
             const match = withCoords.find(c => (c._tempId && c._tempId === origOrd._tempId) || (c.job_id && c.job_id === origOrd.job_id));
-            if (match?.latitude && match?.longitude && (!origOrd.latitude || !origOrd.longitude)) {
+            const sameAddr = match && origOrd.address === match.address && origOrd.city === match.city;
+            if (sameAddr && match?.latitude && match?.longitude && (!origOrd.latitude || !origOrd.longitude)) {
               return { ...origOrd, latitude: match.latitude, longitude: match.longitude };
             }
             return origOrd;
@@ -391,6 +400,10 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
     setExtractedOrders((prev) => {
       const next = [...prev];
       const updated = { ...next[index], [field]: value };
+      if (field === 'address' || field === 'city' || field === 'zip_code') {
+        updated.latitude = null;
+        updated.longitude = null;
+      }
       if (field === 'drop_footage' || field === 'bore_type' || field === 'road_bore_ft') {
         const nextBore = field === 'bore_type' ? value : updated.bore_type;
         const isRd = String(nextBore || '').includes('RD');
@@ -399,7 +412,7 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
         updated.rate_calculated = calcOrderRate(
           field === 'drop_footage' ? value : updated.drop_footage,
           nextBore,
-          false,
+          Boolean(updated.is_direct_bury),
           nextRoadFt
         );
       }
@@ -448,7 +461,8 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
       premise_access: 'N',
       neighbor_notice: 'N',
       is_temp: 0,
-      rate_calculated: 100,
+      is_direct_bury: 0,
+      rate_calculated: calcOrderRate(100, 'N', false, 0),
       status: 'Pendiente',
       payment_status: 'Pendiente',
       raw_notes: ''
@@ -490,7 +504,7 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
             const geo = await geocodeAddressWithMapbox(ord.address, ord.city, ord.zip_code);
             const lat = geo?.latitude ?? geo?.lat;
             const lng = geo?.longitude ?? geo?.lng;
-            if (lat && lng) {
+            if (lat && lng && !geo?.isApproximate) {
               return { ...ord, latitude: lat, longitude: lng };
             }
           } catch (_) {}
@@ -566,7 +580,8 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
           job_id: String(o.job_id || '').trim(),
           drop_footage: parseFloat(o.drop_footage) || 0,
           road_bore_ft: rdFt,
-          rate_calculated: calcOrderRate(o.drop_footage, o.bore_type, false, rdFt),
+          is_direct_bury: o.is_direct_bury ? 1 : 0,
+          rate_calculated: calcOrderRate(o.drop_footage, o.bore_type, Boolean(o.is_direct_bury), rdFt),
           status: 'Pendiente',
           payment_status: 'Pendiente'
         };
@@ -607,8 +622,13 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
                 })
               }).catch(() => {});
             } else {
-              const reader = new FileReader();
-              reader.onload = async () => {
+              const fallbackDataUrl = await new Promise((resolve) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => resolve(null);
+                reader.readAsDataURL(scannedFile);
+              });
+              if (fallbackDataUrl) {
                 await fetch('/api/dispatch-sheets', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
@@ -616,13 +636,12 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
                     sheet_date: targetDate,
                     filename: `sheet-${Date.now()}.jpg`,
                     original_name: scannedFile.name || 'sheet.jpg',
-                    photo_data: reader.result,
+                    photo_data: fallbackDataUrl,
                     orders_count: savedCount,
                     extracted_text: rawAiText || ''
                   })
                 }).catch(() => {});
-              };
-              reader.readAsDataURL(scannedFile);
+              }
             }
           } catch (e) {}
         }
@@ -644,7 +663,11 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
     }
   };
 
-  const totalEarnings = extractedOrders.reduce((sum, o) => sum + (parseFloat(o.rate_calculated) || 100), 0);
+  const totalEarnings = extractedOrders.reduce((sum, o) => {
+    const val = Number(o.rate_calculated);
+    return sum + (Number.isFinite(val) ? val : 100);
+  }, 0);
+  const formattedTotalEarnings = totalEarnings % 1 === 0 ? totalEarnings.toFixed(0) : totalEarnings.toFixed(2);
 
   return (
     <div
@@ -720,6 +743,9 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
                 const newDate = normalizeDateStr(e.target.value);
                 setSheetDate(newDate);
                 setExtractedOrders((prev) => prev.map((o) => ({ ...o, work_date: newDate })));
+                if (originalScanOrdersRef.current) {
+                  originalScanOrdersRef.current = originalScanOrdersRef.current.map((o) => ({ ...o, work_date: newDate }));
+                }
               }}
               className="bg-transparent text-cyan-400 text-xs font-mono font-black text-center focus:outline-none cursor-pointer w-full dark:[color-scheme:dark] [color-scheme:light]"
             />
@@ -764,7 +790,7 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
               Total
             </span>
             <span className="text-xs font-black text-emerald-400 font-mono tracking-tight block">
-              ${totalEarnings}
+              ${formattedTotalEarnings}
             </span>
           </div>
         </div>
@@ -980,7 +1006,7 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
               className="px-4 py-2 bg-gradient-to-r from-blue-600 via-cyan-600 to-teal-500 hover:from-blue-500 text-white font-black text-xs rounded-xl shadow-lg shadow-cyan-600/25 ring-2 ring-cyan-400/30 transition active:scale-95 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Check className="h-4 w-4 stroke-[3]" />
-              <span>{saving ? 'Guardando...' : `Confirmar (${extractedOrders.length}) - $${totalEarnings}`}</span>
+              <span>{saving ? 'Guardando...' : `Confirmar (${extractedOrders.length}) - $${formattedTotalEarnings}`}</span>
             </button>
           )}
         </div>
@@ -1137,7 +1163,7 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
 
                   <div className="flex items-center gap-0.5 px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 font-mono font-black text-emerald-400 text-xs shadow-xs">
                     <span>$</span>
-                    <span>{o.rate_calculated || orderRateInfo.total}</span>
+                    <span>{o.rate_calculated ?? orderRateInfo.total}</span>
                   </div>
                   <button
                     type="button"

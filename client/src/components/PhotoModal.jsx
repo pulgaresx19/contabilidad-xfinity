@@ -6,8 +6,9 @@ import {
 } from 'lucide-react';
 import ShareReportModal from './ShareReportModal';
 import LiveCameraModal from './LiveCameraModal';
+import VisitedSiteToggle, { isMileageTrackingEnabled } from './VisitedSiteToggle';
 import { stampPhotoWithWatermark } from '../utils/watermark';
-import { formatCableType } from '../utils/remarkUtils';
+import { formatCableType, getBoreInfo } from '../utils/remarkUtils';
 import {
   PHOTO_STEPS,
   isStepCompleted,
@@ -35,6 +36,8 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
   const [copiedReportText, setCopiedReportText] = useState(false);
   const [showCancelPrompt, setShowCancelPrompt] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
+  const [visitedSite, setVisitedSite] = useState(true);
+  const [showVisitedQuestion, setShowVisitedQuestion] = useState(false);
   const [savingCancel, setSavingCancel] = useState(false);
   const [localReported, setLocalReported] = useState(false);
   const [confirmingReactivate, setConfirmingReactivate] = useState(false);
@@ -56,6 +59,8 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
       setCategory(initialPending);
       setShowCancelPrompt(Boolean(initialShowCancel));
       setCancelReason('');
+      setVisitedSite(true);
+      setShowVisitedQuestion(isMileageTrackingEnabled());
       setError(null);
       setLocalReported(false);
       setConfirmingReactivate(false);
@@ -302,7 +307,7 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
       });
 
       if (res.ok) {
-        order.status = 'Completado';
+        setLocalStatusOverride('Completado');
         if (onPhotoUpdated) onPhotoUpdated();
         // Abrir inmediatamente el modal de WhatsApp para compartir el reporte
         setIsShareModalOpen(true);
@@ -328,11 +333,15 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
       const res = await fetch(`/api/orders/${order.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...order, status: 'No Realizado', cancel_reason: finalReason })
+        body: JSON.stringify({
+          ...order,
+          status: 'No Realizado',
+          cancel_reason: finalReason,
+          visited_site: showVisitedQuestion ? (visitedSite ? 1 : 0) : null
+        })
       });
       if (res.ok) {
-        order.status = 'No Realizado';
-        order.cancel_reason = finalReason;
+        setLocalStatusOverride('No Realizado');
         if (onPhotoUpdated) onPhotoUpdated();
         setShowCancelPrompt(false);
       } else {
@@ -352,11 +361,6 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
         method: 'POST'
       });
       if (res.ok) {
-        order.status = 'Pendiente';
-        order.cancel_reason = '';
-        order.whatsapp_shared = 0;
-        order.whatsapp_shared_at = null;
-        order.photos = [];
         setLocalStatusOverride('Pendiente');
         setLocalPhotosOverride([]);
         setConfirmingReactivate(false);
@@ -374,20 +378,18 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
   };
 
   const handleCopyReportDirect = async () => {
-    const hasDriveway = Boolean(
-      order.bore_type && (
-        order.bore_type.includes('DW') || 
-        order.bore_type.toLowerCase().includes('driveway') || 
-        order.bore_type === 'Y'
-      )
-    );
+    const boreInfo = getBoreInfo(order.bore_type);
+    const roadFt = Number(order.road_bore_ft) || 0;
+    const boreSummary = boreInfo
+      ? (roadFt > 0 && String(order.bore_type || '').includes('RD') ? `${boreInfo.label} (${roadFt} ft)` : boreInfo.label)
+      : 'Sin cruce';
 
     const text = `📋 *REPORTE DE TRABAJO*
 📅 *Fecha:* ${order.work_date}
 🔢 *Orden #:* ${order.job_id}
 📍 *Dirección:* ${order.address}${order.city ? `, ${order.city}` : ''}
-📏 *Pies / Drop:* ${order.drop_footage} ft (${order.cable_type || 'RG-6'})
-🚗 *Driveway:* ${hasDriveway ? 'Sí' : 'No'}
+📏 *Pies / Drop:* ${order.drop_footage} ft (${formatCableType(order.cable_type)})
+🚧 *Cruce (Bore):* ${boreSummary}
 📸 *Fotos:* ${workPhotosCount} evidencia(s)
 ✅ *Estado:* Completado y Verificado`;
 
@@ -481,7 +483,7 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
                 Tarifa
               </span>
               <span className="text-xs sm:text-sm font-black font-mono text-emerald-400 truncate block">
-                ${order.rate_calculated || 100}
+                ${order.rate_calculated ?? 100}
               </span>
             </div>
           </div>
@@ -683,6 +685,10 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
                   }}
                   className="w-full h-9 px-3 text-xs bg-[#0d141e] border border-rose-500/30 focus:border-rose-500 rounded-xl text-white placeholder-slate-500 focus:outline-none"
                 />
+
+                {showVisitedQuestion && (
+                  <VisitedSiteToggle value={visitedSite} onChange={setVisitedSite} />
+                )}
               </div>
             </div>
           ) : isCancelled ? (
@@ -1075,13 +1081,13 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
       {/* MODAL DE REPORTE Y WHATSAPP COMPARTIDO */}
       <ShareReportModal
         isOpen={isShareModalOpen}
-        order={order}
+        order={{ ...order, status: currentStatus, photos: allPhotos }}
         onClose={() => setIsShareModalOpen(false)}
         onOrderUpdated={() => {
           setLocalReported(true);
           if (onPhotoUpdated) onPhotoUpdated();
         }}
-        onShared={(orderId) => {
+        onShared={() => {
           setIsShareModalOpen(false);
           if (onClose) onClose();
           if (onPhotoUpdated) onPhotoUpdated();

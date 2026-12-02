@@ -16,8 +16,10 @@ import { getCustomerSmsUrl, formatPhoneDisplay } from '../utils/smsUtils';
 import { getOrderRemark, getOrderFieldBadges, getBoreInfo, formatCableType } from '../utils/remarkUtils';
 import { useTheme } from '../context/ThemeContext';
 import EmptyStateCard from './EmptyStateCard';
+import { countsForIrsMileage, orderVisitedStopsForIrs } from '../utils/irsMileage';
 import DayFinancialModal from './DayFinancialModal';
-import { getWorkday, startWorkday, closeWorkday, calculateMinutesBetween, formatWorkdayHours } from '../services/workdayService';
+import { getWorkday, startWorkday, closeWorkday, calculateMinutesBetween, formatWorkdayHours, getAllWorkdays } from '../services/workdayService';
+import CloseWorkdayPrompt from './CloseWorkdayPrompt';
 import {
   DEFAULT_LNG_LAT,
   getEstimatedDrivingMiles,
@@ -83,9 +85,17 @@ export default function UberDriverView({
   const userMarkerRef = useRef(null);
   const abortControllerRef = useRef(null);
   const lastRequestedRouteRef = useRef('');
+  const activeRouteGeometryRef = useRef([]);
 
-  // High-Speed In-Memory Route Cache: start_lng,lat->dest_lng,lat => routeData
+  // High-Speed In-Memory Route Cache (capped at 150 entries across all routing paths)
   const routeCacheRef = useRef(new Map());
+  const setBoundedRouteCache = (key, value) => {
+    if (routeCacheRef.current.size >= 150 && !routeCacheRef.current.has(key)) {
+      const oldestKey = routeCacheRef.current.keys().next().value;
+      if (oldestKey !== undefined) routeCacheRef.current.delete(oldestKey);
+    }
+    routeCacheRef.current.set(key, value);
+  };
 
   const [userLocation, setUserLocation] = useState(null);
   const userLocationRef = useRef(userLocation);
@@ -101,9 +111,23 @@ export default function UberDriverView({
   const drawerTouchStartY = useRef(null);
   const drawerScrollRef = useRef(null);
   const drawerWasDraggedRef = useRef(false);
+  const drawerCleanupRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (drawerCleanupRef.current) {
+        drawerCleanupRef.current();
+        drawerCleanupRef.current = null;
+      }
+    };
+  }, []);
 
   const handleDrawerDragStart = (e) => {
     if (e.type === 'mousedown' && e.button !== 0) return;
+    if (drawerCleanupRef.current) {
+      drawerCleanupRef.current();
+      drawerCleanupRef.current = null;
+    }
 
     const clientY = e.touches ? e.touches[0].clientY : e.clientY;
     drawerTouchStartY.current = clientY;
@@ -118,6 +142,7 @@ export default function UberDriverView({
       window.removeEventListener('touchend', handleDragEnd);
       window.removeEventListener('mousemove', handleDragMove);
       window.removeEventListener('mouseup', handleDragEnd);
+      drawerCleanupRef.current = null;
     };
 
     const evaluateSwipe = (currentY) => {
@@ -155,6 +180,7 @@ export default function UberDriverView({
       cleanup();
     };
 
+    drawerCleanupRef.current = cleanup;
     window.addEventListener('touchmove', handleDragMove, { passive: true });
     window.addEventListener('touchend', handleDragEnd, { passive: true });
     window.addEventListener('mousemove', handleDragMove);
@@ -176,6 +202,10 @@ export default function UberDriverView({
   const [workdayToast, setWorkdayToast] = useState(null);
   const [isClosingWorkday, setIsClosingWorkday] = useState(false);
   const autoClosingRef = useRef(false);
+  const [showClosePrompt, setShowClosePrompt] = useState(false);
+  const [appVisibleTick, setAppVisibleTick] = useState(0);
+  const [unclosedPastWorkday, setUnclosedPastWorkday] = useState(null);
+  const openCloseForDateRef = useRef(null);
 
   // Load Mileage Tracking setting and Workday for activeDate
   useEffect(() => {
@@ -229,26 +259,31 @@ export default function UberDriverView({
     return () => window.removeEventListener('xfinity-settings-updated', handleSettingsUpdated);
   }, []);
 
-  // Reset free exploration, filters, and framed order when activeDate changes or orders reload
+  // Reset free exploration, filters, and framed order ONLY when activeDate changes (never hijack pan on background order updates)
   useEffect(() => {
     userHasPannedMapRef.current = false;
     setIsUserPanned(false);
     setActiveMapMode('route');
     framedOrderIdRef.current = null;
+    lastRequestedRouteRef.current = '';
+    activeRouteGeometryRef.current = [];
     setStatusFilter('ALL');
     setOverlayStatusFilter('ALL');
+  }, [activeDate]);
+
+  const hasPersistedRouteOrder = Array.isArray(orders) && orders.some(o => Number(o.route_order) > 0);
+  useEffect(() => {
     try {
       const saved = localStorage.getItem(`travesia_mode_${activeDate}`) || 'none';
-      const hasRoute = Array.isArray(orders) && orders.some(o => Number(o.route_order) > 0);
-      const effectiveMode = hasRoute ? saved : 'none';
+      const effectiveMode = hasPersistedRouteOrder ? saved : 'none';
       setOptimizationMode(effectiveMode);
-      if (!hasRoute && saved !== 'none') {
+      if (!hasPersistedRouteOrder && saved !== 'none') {
         localStorage.setItem(`travesia_mode_${activeDate}`, 'none');
       }
     } catch (_) {
       setOptimizationMode('none');
     }
-  }, [activeDate, orders]);
+  }, [activeDate, hasPersistedRouteOrder]);
 
   // Opción B: Cuando la tarjeta de jornada se colapsa, resetear el filtro para que al expandir siempre inicie en "Todos"
   useEffect(() => {
@@ -432,12 +467,17 @@ export default function UberDriverView({
   // Daily statistics
   const dayPending = activeOrders.filter(o => o.status === 'Pendiente');
   const dayCompleted = activeOrders.filter(o => o.status === 'Completado');
-  const dayCancelled = activeOrders.filter(o => o.status === 'No Realizado');
+  const dayCancelled = activeOrders.filter(o => o.status === 'No Realizado' || o.status === 'Cancelado');
   const dayEarnings = dayCompleted.reduce((sum, o) => sum + (parseFloat(o.rate_calculated) || 0), 0);
   const validOrders = activeOrders.filter(o => o.latitude && o.longitude);
 
-  // Active Timer Tick interval
+  // Active Timer Tick interval (only runs when at least one timer is actively running)
+  const hasRunningTimer = useMemo(
+    () => Object.values(jobTimers || {}).some((t) => t && t.isRunning),
+    [jobTimers]
+  );
   useEffect(() => {
+    if (!hasRunningTimer) return;
     const interval = setInterval(() => {
       setJobTimers(prev => {
         let changed = false;
@@ -459,7 +499,7 @@ export default function UberDriverView({
     }, 1000);
 
     return () => clearInterval(interval);
-  }, []);
+  }, [hasRunningTimer]);
 
   const toggleJobTimer = (orderId) => {
     setJobTimers(prev => {
@@ -507,7 +547,7 @@ export default function UberDriverView({
     return () => navigator.geolocation.clearWatch(watchId);
   }, []);
 
-  // 2. AUTOMATIC MAPBOX GEOCODING OF MISSING ORDERS
+  // 2. AUTOMATIC MAPBOX GEOCODING OF MISSING ORDERS (Batched to avoid N× re-renders & N× Travesía calls)
   const attemptedGeocodeIdsRef = useRef(new Set());
   useEffect(() => {
     const missing = activeOrders.filter(
@@ -518,48 +558,66 @@ export default function UberDriverView({
     let isCancelled = false;
 
     const runAutoGeocode = async () => {
+      const resolvedMap = new Map();
       for (const ord of missing) {
         if (isCancelled) break;
-        attemptedGeocodeIdsRef.current.add(ord.id);
         try {
           const geo = await geocodeAddressWithMapbox(ord.address, ord.city, ord.zip_code);
+          if (isCancelled) break;
+          attemptedGeocodeIdsRef.current.add(ord.id);
           if (geo && geo.latitude && geo.longitude) {
             const isApprox = Boolean(geo.isApproximate);
+            resolvedMap.set(ord.id, { latitude: geo.latitude, longitude: geo.longitude, is_approx_geo: isApprox });
 
-            // Actualizar el estado reactivo inmediatamente para que aparezcan los marcadores de todos los trabajos en el mapa
-            setLiveOrders(prev => (prev || []).map(o => o.id === ord.id ? { ...o, latitude: geo.latitude, longitude: geo.longitude, is_approx_geo: isApprox } : o));
-            if (onUpdateOrders) {
-              onUpdateOrders(prev => (prev || []).map(o => o.id === ord.id ? { ...o, latitude: geo.latitude, longitude: geo.longitude, is_approx_geo: isApprox } : o));
+            // NUNCA persistir coordenadas aproximadas/falsas en BD (evita contaminar pines permanentemente)
+            if (!isApprox) {
+              fetch(`/api/orders/${ord.id}/coords`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ latitude: geo.latitude, longitude: geo.longitude })
+              }).catch(() => {});
             }
-
-            fetch(`/api/orders/${ord.id}/coords`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ latitude: geo.latitude, longitude: geo.longitude })
-            }).catch(() => {});
-
-            try {
-              const cached = JSON.parse(localStorage.getItem('xfinity_cached_orders') || '[]');
-              const idx = cached.findIndex(c => c.id === ord.id);
-              if (idx >= 0) {
-                cached[idx].latitude = geo.latitude;
-                cached[idx].longitude = geo.longitude;
-                cached[idx].is_approx_geo = isApprox;
-                localStorage.setItem('xfinity_cached_orders', JSON.stringify(cached));
-              }
-            } catch (e) {}
-
-            setSelectedOrder(prev => {
-              if (prev && prev.id === ord.id) {
-                return { ...prev, latitude: geo.latitude, longitude: geo.longitude, is_approx_geo: isApprox };
-              }
-              return prev;
-            });
           }
         } catch (e) {
           console.warn('Auto-geocoding error for order:', ord.id, e.message);
         }
       }
+
+      if (isCancelled || resolvedMap.size === 0) return;
+
+      const applyResolved = (list) => (list || []).map((o) => {
+        const hit = resolvedMap.get(o.id);
+        return hit ? { ...o, ...hit } : o;
+      });
+
+      setLiveOrders(applyResolved);
+      if (onUpdateOrders) {
+        onUpdateOrders(applyResolved);
+      }
+
+      try {
+        const cached = JSON.parse(localStorage.getItem('xfinity_cached_orders') || '[]');
+        let dirty = false;
+        cached.forEach((c) => {
+          const hit = resolvedMap.get(c.id);
+          if (hit && !hit.is_approx_geo) {
+            c.latitude = hit.latitude;
+            c.longitude = hit.longitude;
+            c.is_approx_geo = false;
+            dirty = true;
+          }
+        });
+        if (dirty) {
+          localStorage.setItem('xfinity_cached_orders', JSON.stringify(cached));
+        }
+      } catch (_) {}
+
+      setSelectedOrder((prev) => {
+        if (prev && resolvedMap.has(prev.id)) {
+          return { ...prev, ...resolvedMap.get(prev.id) };
+        }
+        return prev;
+      });
     };
 
     runAutoGeocode();
@@ -567,15 +625,11 @@ export default function UberDriverView({
     return () => { isCancelled = true; };
   }, [activeOrders]);
 
-  // Determine Origin Point ("Desde dónde estoy")
+  // Determine Origin Point ("Desde dónde estoy") — reads userLocationRef.current to prevent stale closures on map pins
   const getOriginPoint = (targetOrder) => {
-    // 1. REGLA DE ORO DE NAVEGACIÓN EN CAMPO:
-    // Si hay señal GPS en vivo del técnico, la ruta activa de navegación y el cálculo de tiempo/millas
-    // SIEMPRE nace desde donde está físicamente el vehículo (GPS en vivo) hacia el trabajo seleccionado,
-    // garantizando que si el técnico salta a la Parada 2 antes de la 1, o está en otra ubicación física,
-    // el guiado sea 100% real y preciso desde su posición actual.
-    if (userLocation && userLocation.lng && userLocation.lat) {
-      return { coords: [userLocation.lng, userLocation.lat], label: 'GPS en vivo' };
+    const liveGps = userLocationRef.current;
+    if (liveGps && liveGps.lng && liveGps.lat) {
+      return { coords: [liveGps.lng, liveGps.lat], label: 'GPS en vivo' };
     }
 
     // 2. MODO HISTÓRICO O SIN GPS (Itinerario secuencial teórico):
@@ -629,6 +683,10 @@ export default function UberDriverView({
                 shortest: parsed[0],
                 allRoutes: parsed
               };
+              if (routeCacheRef.current.size >= 150) {
+                const oldestKey = routeCacheRef.current.keys().next().value;
+                routeCacheRef.current.delete(oldestKey);
+              }
               routeCacheRef.current.set(cacheKey, result);
               return result;
             }
@@ -668,7 +726,7 @@ export default function UberDriverView({
               summary: r.legs?.[0]?.summary || 'Vía ruta óptima'
             }]
           };
-          routeCacheRef.current.set(cacheKey, result);
+          setBoundedRouteCache(cacheKey, result);
           return result;
         }
       }
@@ -693,30 +751,41 @@ export default function UberDriverView({
     };
   };
 
-  // 3. BACKGROUND PRE-FETCH FOR INSTANT (0 MS) SWITCHING
+  // Firma reactiva basada exclusivamente en las coordenadas y orden de las paradas
+  const stopsSignature = useMemo(() => {
+    return (activeOrders || [])
+      .map(o => `${o.id}:${Number(o.latitude || 0).toFixed(4)},${Number(o.longitude || 0).toFixed(4)}:${o.route_order || ''}`)
+      .join('|');
+  }, [activeOrders]);
+
+  // 3. SMART BACKGROUND PRE-FETCH (Solo al cambiar paradas o al primer lock GPS — nunca en cada tick de watchPosition)
+  const hasGpsLock = Boolean(userLocation?.lat && userLocation?.lng);
   useEffect(() => {
     if (!activeOrders || activeOrders.length === 0) return;
-    const valid = activeOrders.filter(o => o.latitude && o.longitude);
-    if (valid.length === 0) return;
+    const pendingValid = activeOrders.filter(
+      (o) => o.latitude && o.longitude && o.status !== 'Completado' && o.status !== 'No Realizado' && o.status !== 'Cancelado'
+    );
+    if (pendingValid.length === 0) return;
 
-    let isCancelled = false;
+    const controller = new AbortController();
+    // Pre-cargar máximo las próximas 3 paradas pendientes para respuesta instantánea sin quemar cuota de Mapbox Directions
+    const targetsToPrefetch = pendingValid.slice(0, 3);
 
     const prefetch = async () => {
-      for (let i = 0; i < valid.length; i++) {
-        if (isCancelled) break;
-        const target = valid[i];
+      for (let i = 0; i < targetsToPrefetch.length; i++) {
+        if (controller.signal.aborted) break;
+        const target = targetsToPrefetch[i];
         const origin = getOriginPoint(target).coords;
-        await fetchShortestRoute(origin, [target.longitude, target.latitude], undefined, isViewingToday);
+        await fetchShortestRoute(origin, [target.longitude, target.latitude], controller.signal, isViewingToday);
       }
     };
 
-    // Stagger slightly so initial render is lightning fast
-    const timer = setTimeout(prefetch, 300);
+    const timer = setTimeout(prefetch, 400);
     return () => {
-      isCancelled = true;
       clearTimeout(timer);
+      controller.abort();
     };
-  }, [activeOrders, userLocation?.lat, userLocation?.lng, isViewingToday]);
+  }, [stopsSignature, hasGpsLock, isViewingToday]);
 
   // Helper to extract the true road midpoint coordinate from a route leg's steps
   const extractLegRoadMidpoint = (leg, fromStop, toStop) => {
@@ -758,13 +827,23 @@ export default function UberDriverView({
       return;
     }
 
-    // Sequence starts from user's live GPS location -> Stop 1 -> Stop 2 -> Stop 3...
+    // Sequence starts from workday Point A (if mid-day with Stop #1 already done) or live GPS -> Stop 1 -> Stop 2...
     const sequenceStops = [];
-    if (userLocation && userLocation.lng && userLocation.lat && validStops.length > 0) {
+    const liveGps = userLocationRef.current;
+    const firstStopCompleted = validStops[0]?.status === 'Completado';
+    if (firstStopCompleted && workday?.start_latitude && workday?.start_longitude) {
+      sequenceStops.push({
+        id: 'start-workday-origin',
+        latitude: Number(workday.start_latitude),
+        longitude: Number(workday.start_longitude),
+        isCurrentGps: true,
+        address: workday.start_address || 'Inicio de jornada'
+      });
+    } else if (liveGps && liveGps.lng && liveGps.lat && validStops.length > 0) {
       sequenceStops.push({
         id: 'start-current-gps',
-        latitude: userLocation.lat,
-        longitude: userLocation.lng,
+        latitude: liveGps.lat,
+        longitude: liveGps.lng,
         isCurrentGps: true,
         address: 'Ubicación actual'
       });
@@ -847,7 +926,7 @@ export default function UberDriverView({
                 summary: { totalMiles, totalMinutes }
               };
 
-              routeCacheRef.current.set(cacheKey, result);
+              setBoundedRouteCache(cacheKey, result);
               setTravesiaLegs(legs);
               setTravesiaSummary({ totalMiles, totalMinutes });
               travesiaGeometryRef.current = coordinates;
@@ -904,7 +983,7 @@ export default function UberDriverView({
             summary: { totalMiles, totalMinutes }
           };
 
-          routeCacheRef.current.set(cacheKey, result);
+          setBoundedRouteCache(cacheKey, result);
           setTravesiaLegs(legs);
           setTravesiaSummary({ totalMiles, totalMinutes });
           travesiaGeometryRef.current = coordinates;
@@ -981,7 +1060,7 @@ export default function UberDriverView({
           summary: { totalMiles: accumulatedMiles, totalMinutes: accumulatedMinutes }
         };
 
-        routeCacheRef.current.set(cacheKey, result);
+        setBoundedRouteCache(cacheKey, result);
         setTravesiaLegs(stitchedLegs);
         setTravesiaSummary({ totalMiles: accumulatedMiles, totalMinutes: accumulatedMinutes });
         travesiaGeometryRef.current = stitchedCoordinates;
@@ -1092,17 +1171,10 @@ export default function UberDriverView({
     });
   };
 
-  // Firma reactiva basada exclusivamente en las coordenadas y orden de las paradas
-  const stopsSignature = useMemo(() => {
-    return (activeOrders || [])
-      .map(o => `${o.id}:${Number(o.latitude || 0).toFixed(4)},${Number(o.longitude || 0).toFixed(4)}:${o.route_order || ''}`)
-      .join('|');
-  }, [activeOrders]);
-
-  // Actualiza la travesía completa de todo el día sin que se interrumpa por el micro-movimiento del GPS
+  // Actualiza la travesía completa de todo el día al cambiar paradas o al adquirir señal GPS inicial
   useEffect(() => {
     updateTravesiaRoute(activeOrders);
-  }, [stopsSignature]);
+  }, [stopsSignature, hasGpsLock, isViewingToday]);
 
   // Helper to get driving time and distance for each stop in sequence
   const getLegInfoForOrder = (order, indexInList) => {
@@ -1208,11 +1280,18 @@ export default function UberDriverView({
         target.longitude = geo.longitude;
         target.is_approx_geo = isApprox;
 
-        fetch(`/api/orders/${target.id}/coords`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ latitude: geo.latitude, longitude: geo.longitude })
-        }).catch(() => {});
+        if (!isApprox) {
+          const patchCoords = (list) => (list || []).map((o) =>
+            o.id === target.id ? { ...o, latitude: geo.latitude, longitude: geo.longitude, is_approx_geo: false } : o
+          );
+          setLiveOrders(patchCoords);
+          if (onUpdateOrders) onUpdateOrders(patchCoords);
+          fetch(`/api/orders/${target.id}/coords`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ latitude: geo.latitude, longitude: geo.longitude })
+          }).catch(() => {});
+        }
       }
     }
 
@@ -1221,7 +1300,7 @@ export default function UberDriverView({
     framedOrderIdRef.current = target.id;
     setSelectedOrder(target);
 
-    // INSTANT ROUTE RENDER: Check cache right now (0 ms!)
+    // INSTANT ROUTE RENDER: Check cache right now (0 ms!); if cache misses, draw immediate preview and let Effect #6 perform the single authoritative Mapbox Directions fetch (zero double-fire!)
     const map = mapInstanceRef.current;
     if (map && target.latitude && target.longitude) {
       const { coords: startCoords } = getOriginPoint(target);
@@ -1232,6 +1311,7 @@ export default function UberDriverView({
         const cached = routeCacheRef.current.get(cacheKey);
         setActiveRouteInfo(cached.shortest);
         setAvailableRoutes(cached.allRoutes);
+        activeRouteGeometryRef.current = cached.shortest.coordinates || [];
 
         if (map.getSource('route-nav')) {
           map.getSource('route-nav').setData({
@@ -1241,9 +1321,10 @@ export default function UberDriverView({
           });
         }
       } else {
-        // Immediate guidance connection so map and HUD are NEVER stale or blank!
+        // Immediate guidance preview; Effect #6 fetches the real road route once with AbortController
         const estMiles = getEstimatedDrivingMiles(startCoords[1], startCoords[0], destCoords[1], destCoords[0]) || 0.8;
         const estMinutes = Math.max(1, Math.round(estMiles * 2.2));
+        activeRouteGeometryRef.current = [startCoords, destCoords];
         setActiveRouteInfo({
           index: 0,
           coordinates: [startCoords, destCoords],
@@ -1260,20 +1341,6 @@ export default function UberDriverView({
             geometry: { type: 'LineString', coordinates: [startCoords, destCoords] }
           });
         }
-
-        // Fetch real road route asynchronously (Mapbox primary + OSRM fallback) and upgrade map to real streets!
-        fetchShortestRoute(startCoords, destCoords).then(routeData => {
-          if (!routeData || !routeData.shortest || framedOrderIdRef.current !== target.id) return;
-          setActiveRouteInfo(routeData.shortest);
-          setAvailableRoutes(routeData.allRoutes);
-          if (map.getSource('route-nav')) {
-            map.getSource('route-nav').setData({
-              type: 'Feature',
-              properties: {},
-              geometry: { type: 'LineString', coordinates: routeData.shortest.coordinates }
-            });
-          }
-        });
       }
 
       map.flyTo({
@@ -1283,6 +1350,8 @@ export default function UberDriverView({
         essential: true
       });
     } else {
+      activeRouteGeometryRef.current = [];
+      lastRequestedRouteRef.current = '';
       setActiveRouteInfo(null);
       setAvailableRoutes([]);
     }
@@ -1311,6 +1380,9 @@ export default function UberDriverView({
       setAvailableRoutes([]);
       setTravesiaLegs([]);
       setTravesiaSummary({ totalMiles: 0, totalMinutes: 0 });
+      lastRequestedRouteRef.current = '';
+      activeRouteGeometryRef.current = [];
+      travesiaGeometryRef.current = [];
 
       // Clean all map polyline sources and badges immediately
       const map = mapInstanceRef.current;
@@ -1354,7 +1426,7 @@ export default function UberDriverView({
       const current = activeOrders.find(o => o.id === selectedOrder.id);
       if (current) {
         const wasPending = selectedOrder.status !== 'Completado' && selectedOrder.status !== 'No Realizado';
-        const isNowDone = current.status === 'Completado' || current.status === 'No Realizado';
+        const isNowDone = current.status === 'Completado' || current.status === 'No Realizado' || current.status === 'Cancelado';
 
         setSelectedOrder(current);
 
@@ -1635,7 +1707,7 @@ export default function UberDriverView({
         data: {
           type: 'Feature',
           properties: {},
-          geometry: { type: 'LineString', coordinates: [] }
+          geometry: { type: 'LineString', coordinates: activeRouteGeometryRef.current || [] }
         }
       });
     }
@@ -1669,12 +1741,19 @@ export default function UberDriverView({
       });
     }
 
-    // Re-feed saved travesia geometry if available
+    // Re-feed saved travesia & active route geometry if available (preserves blue route on theme switch & fast initial load!)
     if (travesiaGeometryRef.current && map.getSource('route-travesia')) {
       map.getSource('route-travesia').setData({
         type: 'Feature',
         properties: {},
         geometry: { type: 'LineString', coordinates: travesiaGeometryRef.current }
+      });
+    }
+    if (activeRouteGeometryRef.current && activeRouteGeometryRef.current.length > 1 && map.getSource('route-nav')) {
+      map.getSource('route-nav').setData({
+        type: 'Feature',
+        properties: {},
+        geometry: { type: 'LineString', coordinates: activeRouteGeometryRef.current }
       });
     }
 
@@ -1743,8 +1822,19 @@ export default function UberDriverView({
       map.off('rotatestart', handleUserInteraction);
       map.off('pitchstart', handleUserInteraction);
       map.off('touchstart', handleUserInteraction);
+      markersRef.current.forEach(m => m.remove());
+      markersRef.current = [];
+      routeBadgeMarkersRef.current.forEach(m => m.remove());
+      routeBadgeMarkersRef.current = [];
       travesiaBadgeMarkersRef.current.forEach(m => m.remove());
       travesiaBadgeMarkersRef.current = [];
+      if (userMarkerRef.current) {
+        userMarkerRef.current.remove();
+        userMarkerRef.current = null;
+      }
+      if (typeof window !== 'undefined' && window.__mapInstance === map) {
+        delete window.__mapInstance;
+      }
       map.remove();
       mapInstanceRef.current = null;
     };
@@ -1838,7 +1928,7 @@ export default function UberDriverView({
       bounds.extend(orderLngLat);
 
       const isCompleted = order.status === 'Completado';
-      const isCancelled = order.status === 'No Realizado';
+      const isCancelled = order.status === 'No Realizado' || order.status === 'Cancelado';
       const isTarget = String(activeTarget?.id) === String(order.id);
       const stopNumber = Number(order.route_order) > 0 ? Number(order.route_order) : (index + 1);
 
@@ -1863,9 +1953,11 @@ export default function UberDriverView({
           </div>
           <div class="apple-dest-pointer" ${destPointerStyle}></div>
           <div class="apple-dest-label font-bold text-center">
-            <span>${order.address || 'Destino'}</span>
+            <span></span>
           </div>
         `;
+        const labelSpan = markerEl.querySelector('.apple-dest-label span');
+        if (labelSpan) labelSpan.textContent = order.address || 'Destino';
         markerEl.onclick = () => handleSelectJob(order);
 
         const targetMarker = new mapboxgl.Marker({ element: markerEl, anchor: 'bottom' })
@@ -1896,25 +1988,59 @@ export default function UberDriverView({
     });
 
     // Compute or retrieve shortest route
+    let routeController = null;
     if (activeTarget && activeTarget.latitude && activeTarget.longitude && startCoords) {
       const destCoords = [activeTarget.longitude, activeTarget.latitude];
-      const startKey = `${startCoords[0].toFixed(4)},${startCoords[1].toFixed(4)}`;
+      // Usar 3 decimales (~110m) en origen para evitar re-llamar Mapbox por ligero drift GPS al cambiar 3D/tema/fotos
+      const startKey = `${startCoords[0].toFixed(3)},${startCoords[1].toFixed(3)}`;
       const destKey = `${destCoords[0].toFixed(4)},${destCoords[1].toFixed(4)}`;
-      const routeTargetKey = `${startKey}->${destKey}:${selectedRouteIdx}`;
+      const routeTargetKey = `${activeTarget.id}:${startKey}->${destKey}:${selectedRouteIdx}`;
 
-      // Si la ruta solicitada ya está calculada o en proceso hacia el mismo destino, no abortar innecesariamente por micro-drift de GPS
+      const renderActiveEtaBadge = (routeObj) => {
+        routeBadgeMarkersRef.current.forEach(m => m.remove());
+        routeBadgeMarkersRef.current = [];
+        if (routeObj?.coordinates && routeObj.coordinates.length > 2) {
+          const midIdx = Math.floor(routeObj.coordinates.length / 2);
+          const midPoint = routeObj.coordinates[midIdx];
+
+          const activeBadgeEl = document.createElement('div');
+          activeBadgeEl.className = 'apple-active-route-badge';
+          const durationFormatted = formatRouteDuration(routeObj.minutes);
+          activeBadgeEl.innerHTML = `
+            <div class="eta-main">${durationFormatted}</div>
+            <div class="eta-sub">${routeObj.miles.toFixed(1)} mi • Más corta</div>
+          `;
+
+          const activeMarker = new mapboxgl.Marker({ element: activeBadgeEl, anchor: 'center' })
+            .setLngLat(midPoint)
+            .addTo(map);
+
+          routeBadgeMarkersRef.current.push(activeMarker);
+        }
+      };
+
+      // Si la ruta solicitada ya está calculada hacia el mismo destino, restaurar su geometría + pastilla ETA sin re-pedir a Mapbox
       if (lastRequestedRouteRef.current !== routeTargetKey) {
         lastRequestedRouteRef.current = routeTargetKey;
 
         if (abortControllerRef.current) {
           abortControllerRef.current.abort();
         }
-        const controller = new AbortController();
-        abortControllerRef.current = controller;
+        routeController = new AbortController();
+        abortControllerRef.current = routeController;
 
-        fetchShortestRoute(startCoords, destCoords, controller.signal).then(routeData => {
-          if (!routeData) return;
+        fetchShortestRoute(startCoords, destCoords, routeController.signal).then(routeData => {
+          if (!routeData || routeController.signal.aborted || mapInstanceRef.current !== map) return;
+          // Ignorar respuestas viejas si el usuario ya cambió de destino
+          if (lastRequestedRouteRef.current !== routeTargetKey) return;
           const currentActive = routeData.allRoutes[selectedRouteIdx] || routeData.shortest;
+          // Si Mapbox/OSRM no respondieron y solo hay línea directa provisional, permitir reintento en el próximo render
+          const isProvisionalStraightLine = (!routeData.allRoutes || routeData.allRoutes.length === 0)
+            && Array.isArray(currentActive?.coordinates) && currentActive.coordinates.length <= 2;
+          if (isProvisionalStraightLine) {
+            lastRequestedRouteRef.current = '';
+          }
+          activeRouteGeometryRef.current = currentActive.coordinates || [];
           setActiveRouteInfo(currentActive);
           setAvailableRoutes(routeData.allRoutes);
 
@@ -1929,31 +2055,28 @@ export default function UberDriverView({
             });
           }
 
-          // Floating ETA Badge on Route
-          routeBadgeMarkersRef.current.forEach(m => m.remove());
-          routeBadgeMarkersRef.current = [];
-          if (currentActive.coordinates && currentActive.coordinates.length > 2) {
-            const midIdx = Math.floor(currentActive.coordinates.length / 2);
-            const midPoint = currentActive.coordinates[midIdx];
-
-            const activeBadgeEl = document.createElement('div');
-            activeBadgeEl.className = 'apple-active-route-badge';
-            const durationFormatted = formatRouteDuration(currentActive.minutes);
-            activeBadgeEl.innerHTML = `
-              <div class="eta-main">${durationFormatted}</div>
-              <div class="eta-sub">${currentActive.miles.toFixed(1)} mi • Más corta</div>
-            `;
-
-            const activeMarker = new mapboxgl.Marker({ element: activeBadgeEl, anchor: 'center' })
-              .setLngLat(midPoint)
-              .addTo(map);
-
-            routeBadgeMarkersRef.current.push(activeMarker);
-          }
+          renderActiveEtaBadge(currentActive);
         });
+      } else {
+        if (activeRouteGeometryRef.current.length > 1 && map.getSource('route-nav')) {
+          map.getSource('route-nav').setData({
+            type: 'Feature',
+            properties: {},
+            geometry: {
+              type: 'LineString',
+              coordinates: activeRouteGeometryRef.current
+            }
+          });
+        }
+        if (activeRouteInfo) {
+          renderActiveEtaBadge(activeRouteInfo);
+        }
       }
     } else {
       // Clear route lines and badges if no active destination for this date
+      lastRequestedRouteRef.current = '';
+      activeRouteGeometryRef.current = [];
+      travesiaGeometryRef.current = [];
       if (map.getSource('route-nav')) {
         map.getSource('route-nav').setData({
           type: 'Feature',
@@ -2013,6 +2136,11 @@ export default function UberDriverView({
         });
       }
     }
+
+    // Nota: NO abortar la petición de ruta al re-renderizar (fotos, geocodificación, recarga de órdenes).
+    // Abortarla dejaba la línea recta provisional pegada porque el destino seguía siendo el mismo
+    // y no se volvía a pedir. Las respuestas viejas se descartan por clave en el .then(); al cambiar
+    // de destino la petición anterior sí se aborta arriba (abortControllerRef).
   }, [activeOrders, selectedOrder?.id, selectedOrder?.route_order, selectedOrder?.latitude, selectedOrder?.longitude, is3DMode, mapTheme, selectedRouteIdx, Boolean(userLocation)]);
 
   // Smoothly move technician GPS vehicle puck on position updates without re-creating markers or moving camera
@@ -2151,15 +2279,12 @@ export default function UberDriverView({
       }
     }
 
-    // 4. Invalidate only multi-stop travesía cache while preserving point-to-point road geometries
+    // 4. Invalidate only multi-stop travesía cache; stopsSignature useEffect recalculates travesía once (zero double-fire!)
     for (const key of Array.from(routeCacheRef.current.keys())) {
       if (key.startsWith('travesia:')) {
         routeCacheRef.current.delete(key);
       }
     }
-
-    // 5. Instantly recalculate & draw the new travesía line and leg times!
-    updateTravesiaRoute(newSequenceList);
 
     // 6. Persist to server and await so backend SQLite writes before any refresh
     try {
@@ -2392,9 +2517,11 @@ export default function UberDriverView({
         ...ord,
         route_order: idx + 1
       }));
-      setLiveOrders(finalSequence);
-      await applyOrdersSequenceLive(finalSequence);
-      if (onOrderUpdated) await onOrderUpdated();
+      if (hasOrderChanged) {
+        setLiveOrders(finalSequence);
+        await applyOrdersSequenceLive(finalSequence);
+        if (onOrderUpdated) await onOrderUpdated();
+      }
       setHasOrderChanged(false);
       try {
         localStorage.setItem(`travesia_mode_${activeDate}`, optimizationMode);
@@ -2460,10 +2587,31 @@ export default function UberDriverView({
   };
 
   const handleStartWorkdayConfirmed = async () => {
+    if (activeDate !== getLocalDateStr()) {
+      setShowStartWorkdayPrompt(false);
+      setPendingNavOrder(null);
+      return;
+    }
+
     const target = pendingNavOrder || selectedOrder || activeOrders[0];
-    const startLat = (userLocation && userLocation.lat) ? userLocation.lat : (target?.latitude || DEFAULT_LNG_LAT[1]);
-    const startLng = (userLocation && userLocation.lng) ? userLocation.lng : (target?.longitude || DEFAULT_LNG_LAT[0]);
-    const startAddress = (userLocation && userLocation.lat) ? 'Punto de Salida (GPS)' : (target?.address || 'Ubicación de salida');
+    let liveGps = userLocationRef.current || userLocation;
+    if ((!liveGps || !liveGps.lat) && typeof navigator !== 'undefined' && navigator.geolocation) {
+      try {
+        liveGps = await new Promise((resolve) => {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+            () => resolve(null),
+            { enableHighAccuracy: true, timeout: 3000, maximumAge: 60000 }
+          );
+        });
+      } catch (_) {}
+    }
+
+    // Punto A SOLO con GPS real. Sin señal, se guarda vacío (nunca una base fija ni la parada 1, que inventarían millas).
+    const hasRealGps = Boolean(liveGps && liveGps.lat && liveGps.lng);
+    const startLat = hasRealGps ? liveGps.lat : null;
+    const startLng = hasRealGps ? liveGps.lng : null;
+    const startAddress = hasRealGps ? 'Punto de Salida (GPS)' : 'Sin GPS al iniciar';
     const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
 
     try {
@@ -2477,7 +2625,9 @@ export default function UberDriverView({
       if (res) {
         setWorkday(res);
         setWorkdayToast({
-          message: `🚀 Jornada iniciada (${nowTime}). Punto A guardado para cálculo de regreso.`,
+          message: hasRealGps
+            ? `🚀 Jornada iniciada (${nowTime}). Punto A guardado para cálculo de regreso.`
+            : `🚀 Jornada iniciada (${nowTime}). Sin GPS: al cerrar, elige "Otra dirección" para el regreso.`,
           type: 'success'
         });
         setTimeout(() => setWorkdayToast(null), 4500);
@@ -2493,27 +2643,45 @@ export default function UberDriverView({
     setPendingNavOrder(null);
   };
 
-  const handleExecuteCloseWorkday = async ({ manual = false } = {}) => {
+  const handleExecuteCloseWorkday = async ({ manual = false, destination = { type: 'pointA' } } = {}) => {
     // Solo cerrar si la jornada realmente inició (tiene start_time); nunca cerrar días que solo tuvieron viajes extra
     if (!workday || workday.status !== 'in_progress' || !workday.start_time) return;
     setIsClosingWorkday(true);
 
-    const completedStops = activeOrders.filter(o => o.status === 'Completado');
-    const lastCompleted = completedStops.length > 0 ? completedStops[completedStops.length - 1] : (selectedOrder || activeOrders[activeOrders.length - 1]);
+    // Paradas que cuentan para millas IRS, en el ORDEN REAL en que se hicieron (hora de terminado):
+    // Completado + No Realizado donde SÍ llegó al lugar (nunca Pendientes ni "No, nunca fui")
+    const completedStops = orderVisitedStopsForIrs(activeOrders);
+    // Excluir coordenadas aproximadas (is_approx_geo) de los cálculos de millas IRS
+    const geoCompleted = completedStops.filter(o => o.latitude && o.longitude && !o.is_approx_geo);
+    // Solo paradas con coordenadas exactas; si ninguna las tiene, el tramo final sale del GPS en vivo
+    const lastCompleted = geoCompleted.length > 0 ? geoCompleted[geoCompleted.length - 1] : null;
+    const liveGps = userLocationRef.current || userLocation;
 
-    const endLat = (userLocation && userLocation.lat) ? userLocation.lat : (lastCompleted?.latitude || null);
-    const endLng = (userLocation && userLocation.lng) ? userLocation.lng : (lastCompleted?.longitude || null);
-    const endAddress = lastCompleted?.address || (userLocation ? 'Ubicación GPS actual' : 'Última parada');
+    // Origen del tramo final: SIEMPRE la última parada visitada (si se cierra más tarde desde el hotel/casa, el GPS daría 0 mi)
+    const useLastCompletedCoords = Boolean(lastCompleted?.latitude && lastCompleted?.longitude);
+    const fromLat = useLastCompletedCoords ? Number(lastCompleted.latitude) : (liveGps?.lat || null);
+    const fromLng = useLastCompletedCoords ? Number(lastCompleted.longitude) : (liveGps?.lng || null);
 
-    const startLat = workday.start_latitude || null;
-    const startLng = workday.start_longitude || null;
+    const startLat = workday.start_latitude ? Number(workday.start_latitude) : null;
+    const startLng = workday.start_longitude ? Number(workday.start_longitude) : null;
+
+    // Destino final elegido por el técnico: Punto A u otra dirección (hotel / casa / otra parada)
+    const isCustomDestination = destination?.type === 'custom' && destination.lat && destination.lng;
+    const destLat = isCustomDestination ? Number(destination.lat) : startLat;
+    const destLng = isCustomDestination ? Number(destination.lng) : startLng;
+    const destLabel = isCustomDestination ? (destination.address || 'Otra dirección') : (workday.start_address || 'Punto A');
 
     let returnMiles = 0;
     let returnMinutes = 0;
 
-    if (startLat && startLng && endLat && endLng) {
+    // Si la ventana ya calculó el tramo final con Mapbox (vista previa), reutilizarlo para no repetir la consulta
+    const precomputed = destination?.precomputed;
+    if (precomputed && Number(precomputed.miles) > 0) {
+      returnMiles = Number(Number(precomputed.miles).toFixed(1));
+      returnMinutes = Math.round(Number(precomputed.minutes) || returnMiles * 2.2);
+    } else if (destLat && destLng && fromLat && fromLng) {
       try {
-        const dirUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${endLng},${endLat};${startLng},${startLat}?overview=false&access_token=${MAPBOX_ACCESS_TOKEN}`;
+        const dirUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${fromLng},${fromLat};${destLng},${destLat}?overview=false&access_token=${MAPBOX_ACCESS_TOKEN}`;
         const res = await fetch(dirUrl);
         if (res.ok) {
           const data = await res.json();
@@ -2523,50 +2691,111 @@ export default function UberDriverView({
           }
         }
       } catch (err) {
-        console.warn('Error calculando retorno Mapbox, usando estimación:', err);
+        console.warn('Error calculando tramo final Mapbox, usando estimación:', err);
       }
 
       if (returnMiles === 0) {
-        returnMiles = Number((getEstimatedDrivingMiles(endLat, endLng, startLat, startLng) || 0).toFixed(1));
+        returnMiles = Number((getEstimatedDrivingMiles(fromLat, fromLng, destLat, destLng) || 0).toFixed(1));
         returnMinutes = Math.round(returnMiles * 2.2);
       }
     }
 
-    // Calcular millas conducidas reales: prioridad a la travesía Mapbox calculada, o tramo Punto A -> paradas completadas
-    let driveMiles = Number((travesiaSummary?.totalMiles || 0).toFixed(1));
-    if (driveMiles === 0) {
-      const geoCompleted = completedStops.filter(o => o.latitude && o.longitude);
-      if (geoCompleted.length > 0) {
-        let acc = 0;
-        if (startLat && startLng) {
-          acc += getEstimatedDrivingMiles(startLat, startLng, geoCompleted[0].latitude, geoCompleted[0].longitude) || 0;
+    // Calcular millas conducidas IRS REALES estrictamente sobre: Punto A -> paradas COMPLETADAS (nunca Pendientes ni Canceladas, nunca GPS actual -> Parada 1)
+    let driveMiles = 0;
+    if (geoCompleted.length > 0) {
+      const irsWaypoints = [];
+      if (startLat && startLng) {
+        irsWaypoints.push([startLng, startLat]);
+      }
+      geoCompleted.forEach((s) => irsWaypoints.push([Number(s.longitude), Number(s.latitude)]));
+
+      if (irsWaypoints.length >= 2 && MAPBOX_ACCESS_TOKEN && irsWaypoints.length <= 25) {
+        try {
+          const wpStr = irsWaypoints.map(([lng, lat]) => `${lng.toFixed(5)},${lat.toFixed(5)}`).join(';');
+          const irsUrl = `https://api.mapbox.com/directions/v5/mapbox/driving/${wpStr}?overview=false&access_token=${MAPBOX_ACCESS_TOKEN}`;
+          const irsRes = await fetch(irsUrl);
+          if (irsRes.ok) {
+            const irsData = await irsRes.json();
+            if (irsData.routes && irsData.routes[0]) {
+              driveMiles = Number((irsData.routes[0].distance * 0.000621371).toFixed(1));
+            }
+          }
+        } catch (err) {
+          console.warn('Error calculando tramo IRS Mapbox, usando estimación:', err);
         }
-        for (let i = 0; i < geoCompleted.length - 1; i++) {
+      }
+
+      if (driveMiles === 0 && irsWaypoints.length >= 2) {
+        let acc = 0;
+        for (let i = 0; i < irsWaypoints.length - 1; i++) {
           acc += getEstimatedDrivingMiles(
-            geoCompleted[i].latitude,
-            geoCompleted[i].longitude,
-            geoCompleted[i + 1].latitude,
-            geoCompleted[i + 1].longitude
+            irsWaypoints[i][1],
+            irsWaypoints[i][0],
+            irsWaypoints[i + 1][1],
+            irsWaypoints[i + 1][0]
           ) || 0;
         }
         driveMiles = Number(acc.toFixed(1));
-      } else {
-        driveMiles = Number((computedTravesia?.totalMiles || 0).toFixed(1));
       }
     }
 
     const routeTotalMiles = Number((driveMiles + returnMiles).toFixed(1));
-    const nowEndTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
-    const elapsedMinutes = calculateMinutesBetween(workday.start_time, nowEndTime);
+
+    // Hora real de término del trabajo: la del último trabajo cerrado ese día (no la hora en que se toca el botón).
+    // Así, cerrar más tarde (o al día siguiente) no infla las horas trabajadas.
+    const parseTs = (ts) => {
+      if (!ts) return null;
+      const s = String(ts);
+      const iso = /[TZ]/.test(s) ? s : `${s.replace(' ', 'T')}Z`;
+      const d = new Date(iso);
+      return isNaN(d.getTime()) ? null : d;
+    };
+    // Hora de inicio como fecha real (activeDate + "08:05 AM" / "8:05 a. m." / "14:30")
+    const parseStartDate = () => {
+      const m = String(workday.start_time || '').match(/(\d{1,2}):(\d{2})(?:\s*([ap])\.?\s*m\.?)?/i);
+      if (!m) return null;
+      let h = parseInt(m[1], 10);
+      const min = parseInt(m[2], 10);
+      const ap = m[3] ? m[3].toLowerCase() : null;
+      if (ap === 'p' && h < 12) h += 12;
+      if (ap === 'a' && h === 12) h = 0;
+      const [y, mo, d] = String(activeDate).split('-').map(Number);
+      if (!y || !mo || !d) return null;
+      return new Date(y, mo - 1, d, h, min, 0, 0);
+    };
+    const startDate = parseStartDate();
+
+    // Último trabajo terminado DESPUÉS de iniciar (máximo 24 h), sin importar si cruzó la medianoche
+    const finishedTimes = activeOrders
+      .filter(o => o.status === 'Completado' || o.status === 'No Realizado' || o.status === 'Cancelado')
+      .map(o => parseTs(o.completed_at || o.updated_at))
+      .filter(d => d && (!startDate || (d.getTime() >= startDate.getTime() && d.getTime() - startDate.getTime() <= 24 * 3600000)));
+    const lastJobFinish = finishedTimes.length > 0
+      ? new Date(Math.max(...finishedTimes.map(d => d.getTime())))
+      : null;
+    const isTodayClose = activeDate === getLocalDateStr();
+    // Hoy sin trabajos terminados después del inicio -> ahora. Día pasado sin datos -> sin horas inventadas.
+    const workEndDate = lastJobFinish || (isTodayClose ? new Date() : null);
+    let elapsedMinutes = 0;
+    if (workEndDate && startDate) {
+      elapsedMinutes = Math.max(0, Math.round((workEndDate.getTime() - startDate.getTime()) / 60000));
+    } else if (workEndDate) {
+      const clock = workEndDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+      elapsedMinutes = calculateMinutesBetween(workday.start_time, clock);
+    }
     const totalMinutes = elapsedMinutes + returnMinutes;
+    const arrivalDate = workEndDate ? new Date(workEndDate.getTime() + returnMinutes * 60000) : null;
+    const nowEndTime = arrivalDate
+      ? arrivalDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+      : (workday.start_time || new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }));
 
     try {
       const closed = await closeWorkday({
         date: activeDate,
         endTime: nowEndTime,
-        endLatitude: endLat,
-        endLongitude: endLng,
-        endAddress,
+        endLatitude: destLat,
+        endLongitude: destLng,
+        endAddress: isCustomDestination ? destLabel : `Punto A: ${destLabel}`,
         returnMiles,
         returnMinutes,
         driveMiles,
@@ -2576,9 +2805,12 @@ export default function UberDriverView({
 
       if (closed) {
         setWorkday(closed);
+        setShowClosePrompt(false);
+        try { sessionStorage.removeItem(`xfinity_close_prompt_later_${activeDate}`); } catch (_) {}
         const reportedTotal = Number(closed.total_miles ?? routeTotalMiles).toFixed(1);
+        const finalLegLabel = isCustomDestination ? `Hasta ${String(destLabel).split(',')[0]}` : 'Retorno a Punto A';
         setWorkdayToast({
-          message: `🎉 ¡Jornada completada! Retorno a Punto A: +${returnMiles} mi (${returnMinutes} min). Total día: ${reportedTotal} mi.`,
+          message: `🎉 ¡Jornada cerrada! ${finalLegLabel}: +${returnMiles} mi (${returnMinutes} min). Total día: ${reportedTotal} mi.`,
           type: 'success'
         });
         setTimeout(() => setWorkdayToast(null), 6000);
@@ -2590,9 +2822,13 @@ export default function UberDriverView({
     }
   };
 
+  const manuallyReopenedRef = useRef(false);
+
   const handleReopenWorkday = async () => {
     if (!workday) return;
-    autoClosingRef.current = false;
+    // Marcar como reabierta manualmente para que el efecto de autocierre no la vuelva a cerrar al instante
+    manuallyReopenedRef.current = true;
+    autoClosingRef.current = true;
     try {
       const res = await startWorkday({
         date: activeDate,
@@ -2614,19 +2850,95 @@ export default function UberDriverView({
     }
   };
 
-  // Cierre automático al completar todas las órdenes asignadas del día (solo si la jornada inició formalmente)
+  // ─── VENTANA DE CIERRE DE JORNADA (basada en estado, no en un momento) ───
+  // Aparece cuando: jornada iniciada y abierta + 0 trabajos pendientes + control de millas activo.
+  // Funciona aunque WhatsApp saque al usuario de la app o la cierre: al volver se vuelve a evaluar.
+  const closeLaterKey = (date) => `xfinity_close_prompt_later_${date}`;
+  const isCloseLaterActive = (date) => {
+    try { return sessionStorage.getItem(closeLaterKey(date)) === '1'; } catch (_) { return false; }
+  };
+  const handleCloseLater = () => {
+    try { sessionStorage.setItem(closeLaterKey(activeDate), '1'); } catch (_) {}
+    setShowClosePrompt(false);
+  };
+  const handleOpenClosePrompt = () => {
+    try { sessionStorage.removeItem(closeLaterKey(activeDate)); } catch (_) {}
+    setShowClosePrompt(true);
+  };
+
+  const pendingJobsCount = activeOrders.filter(
+    o => o.status !== 'Completado' && o.status !== 'No Realizado' && o.status !== 'Cancelado'
+  ).length;
+
+  // Origen del tramo final para la vista previa (misma regla que el cierre: última parada visitada con coordenadas exactas)
+  const closePromptFromCoords = useMemo(() => {
+    const visitedGeo = orderVisitedStopsForIrs(activeOrders).filter(o => o.latitude && o.longitude && !o.is_approx_geo);
+    const last = visitedGeo[visitedGeo.length - 1];
+    if (last) return { lat: Number(last.latitude), lng: Number(last.longitude) };
+    const gps = userLocationRef.current;
+    return gps?.lat && gps?.lng ? { lat: gps.lat, lng: gps.lng } : null;
+  }, [activeOrders, showClosePrompt]);
+
+  // Re-evaluar cuando el usuario regresa a la app (p. ej. después de compartir por WhatsApp)
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') setAppVisibleTick((t) => t + 1);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
+
   useEffect(() => {
     if (!isMileageEnabled || !workday || workday.status !== 'in_progress' || !workday.start_time) return;
     if (!activeOrders || activeOrders.length === 0) return;
 
-    const pendingCount = activeOrders.filter(o => o.status !== 'Completado' && o.status !== 'No Realizado').length;
-    const completedCount = activeOrders.filter(o => o.status === 'Completado').length;
-
-    if (pendingCount === 0 && completedCount > 0 && !autoClosingRef.current) {
-      autoClosingRef.current = true;
-      handleExecuteCloseWorkday({ manual: false });
+    // Si aparecen trabajos pendientes después de reabrir, volver a habilitar la ventana para cuando se terminen
+    if (pendingJobsCount > 0) {
+      manuallyReopenedRef.current = false;
+      return;
     }
-  }, [activeOrders, workday?.status, workday?.start_time, isMileageEnabled]);
+    if (manuallyReopenedRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (isCloseLaterActive(activeDate)) return;
+
+    // Pequeña espera para no encimarse con la ventana de reporte / regreso desde WhatsApp
+    const timer = setTimeout(() => setShowClosePrompt(true), 900);
+    return () => clearTimeout(timer);
+  }, [activeOrders, pendingJobsCount, workday?.status, workday?.start_time, isMileageEnabled, activeDate, appVisibleTick]);
+
+  // Al cambiar de fecha, cerrar la ventana si estaba abierta de otro día
+  useEffect(() => {
+    setShowClosePrompt(false);
+    manuallyReopenedRef.current = false;
+  }, [activeDate]);
+
+  // Jornadas de días anteriores que quedaron abiertas (ej. olvidó cerrar el lunes y abre la app el martes)
+  useEffect(() => {
+    if (!isMileageEnabled || !isViewingToday) {
+      setUnclosedPastWorkday(null);
+      return;
+    }
+    let cancelled = false;
+    const todayStr = getLocalDateStr();
+    getAllWorkdays('ALL').then((list) => {
+      if (cancelled) return;
+      const pending = (Array.isArray(list) ? list : [])
+        .filter(w => w && w.date && w.date < todayStr && w.status === 'in_progress' && w.start_time)
+        .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+      setUnclosedPastWorkday(pending[0] || null);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [isMileageEnabled, isViewingToday, activeDate, workday?.status, appVisibleTick]);
+
+  // Al llegar a la fecha pendiente desde el aviso, abrir la ventana de cierre automáticamente
+  useEffect(() => {
+    if (!openCloseForDateRef.current) return;
+    if (openCloseForDateRef.current !== activeDate) return;
+    if (workday && workday.status === 'in_progress' && workday.start_time) {
+      openCloseForDateRef.current = null;
+      handleOpenClosePrompt();
+    }
+  }, [activeDate, workday?.status, workday?.start_time]);
 
   const selectedIndex = selectedOrder ? activeOrders.findIndex(o => String(o.id) === String(selectedOrder.id)) : 0;
   const currentStopNumber = (selectedOrder && Number(selectedOrder.route_order) > 0) ? Number(selectedOrder.route_order) : (selectedIndex + 1);
@@ -2634,7 +2946,7 @@ export default function UberDriverView({
 
   // Selected Order computed properties
   const isSelectedCompleted = selectedOrder?.status === 'Completado';
-  const isSelectedCancelled = selectedOrder?.status === 'No Realizado';
+  const isSelectedCancelled = selectedOrder?.status === 'No Realizado' || selectedOrder?.status === 'Cancelado';
   const isSelectedPending = selectedOrder?.status === 'Pendiente';
   const selectedPhotosCount = selectedOrder 
     ? (
@@ -3180,7 +3492,7 @@ export default function UberDriverView({
                     ? 'text-slate-500 line-through'
                     : 'text-emerald-400 drop-shadow-[0_0_10px_rgba(52,211,153,0.4)]'
                 }`}>
-                  ${selectedOrder.rate_calculated || 100}
+                  ${selectedOrder.rate_calculated ?? 100}
                 </span>
               </div>
 
@@ -3438,49 +3750,99 @@ export default function UberDriverView({
                 </div>
 
                 <div className="space-y-2 pt-1">
+                  {/* AVISO: JORNADA DE UN DÍA ANTERIOR SIN CERRAR */}
+                  {isMileageEnabled && isViewingToday && unclosedPastWorkday && (
+                    <div className="p-2.5 rounded-2xl bg-amber-950/40 border border-amber-500/40 flex items-center justify-between gap-2 shadow-sm animate-fade-in">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-bold text-amber-200 truncate">
+                          ⚠️ Jornada del {formatDateFriendly(unclosedPastWorkday.date)} sin cerrar
+                        </p>
+                        <p className="text-[9.5px] text-amber-300/70 truncate">Ciérrala para registrar sus millas finales</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          openCloseForDateRef.current = unclosedPastWorkday.date;
+                          if (onSelectDate) onSelectDate(unclosedPastWorkday.date);
+                        }}
+                        className="px-2.5 py-1 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 font-bold text-[10px] transition active:scale-95 cursor-pointer shrink-0"
+                      >
+                        Cerrar ahora
+                      </button>
+                    </div>
+                  )}
+
                   {/* WORKDAY CONTROL FISCAL Y MILLAJE BANNER */}
                   {isMileageEnabled && (
-                    (!workday || workday.status === 'none') ? (
-                      <div className="p-2.5 rounded-2xl bg-cyan-950/40 border border-cyan-500/35 flex items-center justify-between gap-2 shadow-sm animate-fade-in">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <div className="w-7 h-7 rounded-xl bg-cyan-500/20 text-cyan-300 flex items-center justify-center shrink-0">
-                            <Zap className="h-4 w-4" />
+                    (!workday || workday.status === 'none' || !workday.start_time) ? (
+                      isViewingToday ? (
+                        <div className="p-2.5 rounded-2xl bg-cyan-950/40 border border-cyan-500/35 flex items-center justify-between gap-2 shadow-sm animate-fade-in">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="w-7 h-7 rounded-xl bg-cyan-500/20 text-cyan-300 flex items-center justify-center shrink-0">
+                              <Zap className="h-4 w-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-bold text-cyan-200 truncate">Jornada aún no iniciada</p>
+                              <p className="text-[9.5px] text-cyan-300/70 truncate">
+                                {Number(workday?.extra_miles || 0) > 0
+                                  ? `Logística extra: +${Number(workday.extra_miles).toFixed(1)} mi • Registra salida inicial`
+                                  : 'Registra salida inicial para cálculo de regreso'}
+                              </p>
+                            </div>
                           </div>
-                          <div className="min-w-0">
-                            <p className="text-[11px] font-bold text-cyan-200 truncate">Jornada aún no iniciada</p>
-                            <p className="text-[9.5px] text-cyan-300/70 truncate">Registra salida inicial para cálculo de regreso</p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPendingNavOrder(selectedOrder || activeOrders[0]);
+                              setShowStartWorkdayPrompt(true);
+                            }}
+                            className="px-3 py-1 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-black text-[10.5px] transition active:scale-95 cursor-pointer shrink-0 shadow-sm"
+                          >
+                            🚀 Iniciar
+                          </button>
+                        </div>
+                      ) : Number(workday?.extra_miles || 0) > 0 ? (
+                        <div className="p-2 rounded-2xl bg-slate-900/60 border border-cyan-500/25 flex items-center justify-between gap-2 shadow-sm animate-fade-in">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="w-6 h-6 rounded-lg bg-cyan-500/20 text-cyan-300 flex items-center justify-center shrink-0">
+                              <Route className="h-3.5 w-3.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-[10.5px] font-bold text-slate-200 truncate">
+                                Solo logística ({Number(workday.extra_miles).toFixed(1)} mi registradas)
+                              </p>
+                              <p className="text-[9px] text-slate-400 truncate">Sin jornada de ruta iniciada en esta fecha</p>
+                            </div>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPendingNavOrder(selectedOrder || activeOrders[0]);
-                            setShowStartWorkdayPrompt(true);
-                          }}
-                          className="px-3 py-1 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-black text-[10.5px] transition active:scale-95 cursor-pointer shrink-0 shadow-sm"
-                        >
-                          🚀 Iniciar
-                        </button>
-                      </div>
-                    ) : workday.status === 'in_progress' ? (
-                      <div className="p-2.5 rounded-2xl bg-slate-900/80 border border-emerald-500/35 flex items-center justify-between gap-2 shadow-sm animate-fade-in">
+                      ) : null
+                    ) : workday.status === 'in_progress' && workday.start_time ? (
+                      <div className={`p-2.5 rounded-2xl bg-slate-900/80 border flex items-center justify-between gap-2 shadow-sm animate-fade-in ${
+                        pendingJobsCount === 0 ? 'border-amber-500/45' : 'border-emerald-500/35'
+                      }`}>
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0 shadow-[0_0_8px_rgba(52,211,153,0.6)]" />
+                          <span className={`w-2.5 h-2.5 rounded-full animate-pulse shrink-0 ${
+                            pendingJobsCount === 0 ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.6)]' : 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.6)]'
+                          }`} />
                           <div className="min-w-0">
-                            <p className="text-[11px] font-bold text-emerald-300 truncate">
-                              Jornada en curso • Salida: {workday.start_time}
+                            <p className={`text-[11px] font-bold truncate ${pendingJobsCount === 0 ? 'text-amber-300' : 'text-emerald-300'}`}>
+                              {pendingJobsCount === 0
+                                ? '🏁 Finalizar jornada pendiente'
+                                : `Jornada en curso • Salida: ${workday.start_time}`}
                             </p>
                             <p className="text-[9.5px] text-slate-400 truncate">
-                              {computedTravesia.totalMiles.toFixed(1)} mi acumuladas entre paradas
+                              {pendingJobsCount === 0
+                                ? 'Confirma a dónde te diriges para sumar las millas finales'
+                                : `${computedTravesia.totalMiles.toFixed(1)} mi acumuladas entre paradas`}
                             </p>
                           </div>
                         </div>
                         <button
                           type="button"
                           disabled={isClosingWorkday}
-                          onClick={() => handleExecuteCloseWorkday({ manual: true })}
+                          onClick={handleOpenClosePrompt}
                           className="px-2.5 py-1 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 font-bold text-[10px] transition active:scale-95 cursor-pointer shrink-0"
-                          title="Finalizar jornada manualmente y calcular retorno al Punto A"
+                          title="Cerrar la jornada y elegir el destino final"
                         >
                           {isClosingWorkday ? 'Cerrando...' : '🏁 Finalizar'}
                         </button>
@@ -3569,7 +3931,7 @@ export default function UberDriverView({
                   </div>
 
                   <div className="space-y-2">
-                    {activeOrders.filter(o => statusFilter === 'ALL' || o.status === statusFilter).length === 0 ? (
+                    {activeOrders.filter(o => statusFilter === 'ALL' || o.status === statusFilter || (statusFilter === 'No Realizado' && o.status === 'Cancelado')).length === 0 ? (
                       <div className="bg-[#131b26] border border-white/10 rounded-2xl p-6 text-center space-y-2 select-none shadow-md my-4">
                         <p className="text-xs font-bold text-slate-300">
                           No se encontraron trabajos con el filtro "{statusFilter}"
@@ -3587,11 +3949,11 @@ export default function UberDriverView({
                       </div>
                     ) : (
                       activeOrders
-                        .filter(o => statusFilter === 'ALL' || o.status === statusFilter)
+                        .filter(o => statusFilter === 'ALL' || o.status === statusFilter || (statusFilter === 'No Realizado' && o.status === 'Cancelado'))
                         .map((ord, idx) => {
                         const isTarget = String(selectedOrder?.id) === String(ord.id);
                         const isCompleted = ord.status === 'Completado';
-                        const isCancelled = ord.status === 'No Realizado';
+                        const isCancelled = ord.status === 'No Realizado' || ord.status === 'Cancelado';
                         const realStopNumber = Number(ord.route_order) > 0 ? Number(ord.route_order) : (activeOrders.findIndex(o => String(o.id) === String(ord.id)) + 1);
                         const stopIndex = activeOrders.findIndex(o => String(o.id) === String(ord.id));
                         const isFirstStop = stopIndex <= 0;
@@ -3671,7 +4033,7 @@ export default function UberDriverView({
                                 <div className={`text-xs font-mono font-black ${
                                   isCancelled ? 'text-rose-400 line-through' : isCompleted ? 'text-emerald-400' : 'text-amber-400'
                                 }`}>
-                                  ${ord.rate_calculated || 100}
+                                  ${ord.rate_calculated ?? 100}
                                 </div>
                                 <span className={`text-[9px] font-bold uppercase ${
                                   isCompleted ? 'text-emerald-400' : isCancelled ? 'text-rose-400' : 'text-amber-400'
@@ -3732,6 +4094,26 @@ export default function UberDriverView({
           </div>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+            {isMileageEnabled && isViewingToday && unclosedPastWorkday && (
+              <div className="w-full max-w-xs sm:max-w-sm mb-4 p-2.5 rounded-2xl bg-amber-950/40 border border-amber-500/40 flex items-center justify-between gap-2 text-left">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold text-amber-200 truncate">
+                    ⚠️ Jornada del {formatDateFriendly(unclosedPastWorkday.date)} sin cerrar
+                  </p>
+                  <p className="text-[9.5px] text-amber-300/70 truncate">Ciérrala para registrar sus millas finales</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    openCloseForDateRef.current = unclosedPastWorkday.date;
+                    if (onSelectDate) onSelectDate(unclosedPastWorkday.date);
+                  }}
+                  className="px-2.5 py-1 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 font-bold text-[10px] transition active:scale-95 cursor-pointer shrink-0"
+                >
+                  Cerrar ahora
+                </button>
+              </div>
+            )}
             <MapPin className="h-8 w-8 text-slate-500 mb-2" />
             <p className="text-sm font-bold text-white">No hay órdenes para este día</p>
             <p className="text-xs text-slate-400 mt-1 mb-3">Escanea la foto de tu hoja o añade un trabajo manual.</p>
@@ -3805,7 +4187,10 @@ export default function UberDriverView({
                   Total Estimado
                 </span>
                 <span className="text-sm font-black text-emerald-400 font-mono">
-                  ${tempOrdersList.reduce((sum, o) => sum + (parseFloat(o.rate_calculated) || 0), 0).toFixed(0)}
+                  ${tempOrdersList
+                    .filter((o) => o.status !== 'No Realizado' && o.status !== 'Cancelado')
+                    .reduce((sum, o) => sum + (parseFloat(o.rate_calculated) || 0), 0)
+                    .toFixed(2)}
                 </span>
               </div>
               <div className="bg-[#16202c] p-2 rounded-xl border border-white/5">
@@ -3930,8 +4315,8 @@ export default function UberDriverView({
                   }`}
                   title="Ver trabajos pendientes"
                 >
-                  <span className="sm:hidden">Pend. ({tempOrdersList.filter(o => o.status !== 'Completado' && o.status !== 'No Realizado').length})</span>
-                  <span className="hidden sm:inline">Pendientes ({tempOrdersList.filter(o => o.status !== 'Completado' && o.status !== 'No Realizado').length})</span>
+                  <span className="sm:hidden">Pend. ({tempOrdersList.filter(o => o.status !== 'Completado' && o.status !== 'No Realizado' && o.status !== 'Cancelado').length})</span>
+                  <span className="hidden sm:inline">Pendientes ({tempOrdersList.filter(o => o.status !== 'Completado' && o.status !== 'No Realizado' && o.status !== 'Cancelado').length})</span>
                 </button>
 
                 {/* 4. Cancelados */}
@@ -3945,8 +4330,8 @@ export default function UberDriverView({
                   }`}
                   title="Ver trabajos cancelados"
                 >
-                  <span className="sm:hidden">Canc. ({tempOrdersList.filter(o => o.status === 'No Realizado').length})</span>
-                  <span className="hidden sm:inline">Cancelados ({tempOrdersList.filter(o => o.status === 'No Realizado').length})</span>
+                  <span className="sm:hidden">Canc. ({tempOrdersList.filter(o => o.status === 'No Realizado' || o.status === 'Cancelado').length})</span>
+                  <span className="hidden sm:inline">Cancelados ({tempOrdersList.filter(o => o.status === 'No Realizado' || o.status === 'Cancelado').length})</span>
                 </button>
               </div>
             </div>
@@ -3958,13 +4343,14 @@ export default function UberDriverView({
               {tempOrdersList
                 .filter(o => {
                   if (overlayStatusFilter === 'ALL') return true;
-                  if (overlayStatusFilter === 'Pendiente') return o.status !== 'Completado' && o.status !== 'No Realizado';
+                  if (overlayStatusFilter === 'Pendiente') return o.status !== 'Completado' && o.status !== 'No Realizado' && o.status !== 'Cancelado';
+                  if (overlayStatusFilter === 'No Realizado') return o.status === 'No Realizado' || o.status === 'Cancelado';
                   return o.status === overlayStatusFilter;
                 })
                 .map((ord, idx) => {
                   const isCompleted = ord.status === 'Completado';
-                  const isCancelled = ord.status === 'No Realizado';
-                  const isReported = ord.is_reported || ord.status === 'Reportado';
+                  const isCancelled = ord.status === 'No Realizado' || ord.status === 'Cancelado';
+                  const isReported = Boolean(ord.whatsapp_shared);
                   
                   const fullIdx = tempOrdersList.findIndex(x => String(x.id) === String(ord.id));
                   const stopNumber = (fullIdx >= 0 ? fullIdx : idx) + 1;
@@ -4041,7 +4427,7 @@ export default function UberDriverView({
                             <div className={`text-xs font-mono font-black ${
                               isCancelled ? 'text-rose-400 line-through' : isCompleted ? 'text-emerald-400' : 'text-amber-400'
                             }`}>
-                              ${ord.rate_calculated || 100}
+                              ${ord.rate_calculated ?? 100}
                             </div>
                             <span className={`text-[9px] font-bold uppercase ${
                               isReported
@@ -4133,8 +4519,9 @@ export default function UberDriverView({
 
               {tempOrdersList.length > 0 && tempOrdersList.filter(o => {
                 if (overlayStatusFilter === 'ALL') return true;
-                if (overlayStatusFilter === 'Pendiente') return o.status !== 'Completado' && o.status !== 'No Realizado';
-                return o.status === overlayStatusFilter;
+                if (overlayStatusFilter === 'Pendiente') return o.status !== 'Completado' && o.status !== 'No Realizado' && o.status !== 'Cancelado';
+                if (overlayStatusFilter === 'No Realizado') return o.status === 'No Realizado' || o.status === 'Cancelado';
+                  return o.status === overlayStatusFilter;
               }).length === 0 && (
                 <div className="bg-[#131b26] border border-white/10 rounded-2xl p-6 text-center space-y-2 select-none shadow-md my-4">
                   <p className="text-xs font-bold text-slate-300">
@@ -4296,6 +4683,31 @@ export default function UberDriverView({
           </div>
         </div>
       )}
+
+      {/* 8b. VENTANA DE CIERRE DE JORNADA (Punto A u otra dirección) */}
+      <CloseWorkdayPrompt
+        isOpen={showClosePrompt && Boolean(workday && workday.status === 'in_progress' && workday.start_time)}
+        onLater={handleCloseLater}
+        onConfirm={(destination) => handleExecuteCloseWorkday({ manual: true, destination })}
+        isClosing={isClosingWorkday}
+        dateLabel={formatDateFriendly(activeDate)}
+        isPastDate={!isViewingToday}
+        startTime={workday?.start_time || ''}
+        startAddress={workday?.start_address || ''}
+        lastStopAddress={(() => {
+          const visited = orderVisitedStopsForIrs(activeOrders);
+          const last = visited[visited.length - 1];
+          return last ? `${last.address || ''}${last.city ? `, ${last.city}` : ''}` : '';
+        })()}
+        pendingCount={pendingJobsCount}
+        proximity={userLocation?.lat ? { lat: userLocation.lat, lng: userLocation.lng } : null}
+        fromCoords={closePromptFromCoords}
+        pointACoords={
+          workday?.start_latitude && workday?.start_longitude
+            ? { lat: Number(workday.start_latitude), lng: Number(workday.start_longitude) }
+            : null
+        }
+      />
 
       {/* 9. NOTIFICACIÓN TOAST DE JORNADA */}
       {workdayToast && (

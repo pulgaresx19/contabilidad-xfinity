@@ -124,6 +124,11 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
       if (card[code]) {
         card[code] = { ...card[code], price: num };
       }
+      if (code === 'B003' && Array.isArray(card.tiers) && card.tiers.length > 0) {
+        const nextTiers = [...card.tiers];
+        nextTiers[0] = { ...nextTiers[0], price: num };
+        card.tiers = nextTiers;
+      }
       return {
         ...prev,
         rate_card: card,
@@ -142,7 +147,14 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
         tiers[idx] = { ...tiers[idx], price: num };
       }
       card.tiers = tiers;
-      return { ...prev, rate_card: card };
+      if (idx === 0 && card.B003) {
+        card.B003 = { ...card.B003, price: num };
+      }
+      return {
+        ...prev,
+        rate_card: card,
+        base_rate: idx === 0 ? String(num) : prev.base_rate
+      };
     });
   };
 
@@ -154,12 +166,16 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
       const res = await fetch('/api/settings/reset-rate-card', { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
+        const nextCard = data.rate_card || DEFAULT_RATE_CARD;
         setSettings((prev) => ({
           ...prev,
-          rate_card: data.rate_card || DEFAULT_RATE_CARD,
+          rate_card: nextCard,
           base_rate: '100.00',
           bore_dw_bonus: '30.00'
         }));
+        try {
+          window.dispatchEvent(new CustomEvent('xfinity-settings-updated', { detail: data.settings || { rate_card: nextCard, base_rate: '100.00', bore_dw_bonus: '30.00' } }));
+        } catch (_) {}
       }
     } catch (err) {
       console.error('Error restableciendo tarifas:', err);
@@ -167,22 +183,8 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
   };
 
   const updateSmsTemplate = (newVal) => {
-    setSettings((prev) => {
-      const next = { ...prev, sms_template: newVal };
-      try {
-        const cached = JSON.parse(localStorage.getItem('xfinity_cached_settings') || '{}');
-        localStorage.setItem(
-          'xfinity_cached_settings',
-          JSON.stringify({ ...cached, ...next, sms_template: newVal || DEFAULT_SMS_TEMPLATE })
-        );
-      } catch (_) {}
-      fetch('/api/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sms_template: newVal && String(newVal).trim() ? String(newVal).trim() : DEFAULT_SMS_TEMPLATE })
-      }).catch(() => {});
-      return next;
-    });
+    // Solo actualizar el estado del formulario; se persiste al presionar Guardar (sin spam de POST por tecla)
+    setSettings((prev) => ({ ...prev, sms_template: newVal }));
   };
 
   const handleSubmit = async (e) => {
@@ -606,7 +608,10 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
               </div>
 
               <div className="divide-y divide-white/5 text-xs">
-                {(currentCard.tiers || DEFAULT_RATE_CARD.tiers).map((tier, idx) => (
+                {(currentCard.tiers || DEFAULT_RATE_CARD.tiers).map((tier, idx) => {
+                  // B003 (0-300 ft) ya se edita arriba en la tabla principal para evitar filas duplicadas
+                  if (idx === 0 && tier.code === 'B003') return null;
+                  return (
                   <div key={tier.code} className="grid grid-cols-12 gap-1 px-3 py-2.5 items-center hover:bg-white/[0.02] transition">
                     <div className="col-span-3 sm:col-span-2 flex items-center">
                       <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-black bg-emerald-950/80 text-emerald-300 border border-emerald-800">
@@ -635,7 +640,8 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
                       </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 

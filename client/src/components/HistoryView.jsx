@@ -233,32 +233,41 @@ export default function HistoryView({
     });
   }, [allWeeklyReceipts, receiptDateFilter]);
 
-  // Años disponibles detectados en las semanas y órdenes
+  // Año canónico único por semana (evita doble conteo de semanas que cruzan Dic->Ene)
+  const getCanonicalWeekYear = (w) => {
+    const startYear = w?.startDate ? String(w.startDate).slice(0, 4) : '';
+    const endYear = w?.endDate ? String(w.endDate).slice(0, 4) : startYear;
+    if (!startYear) return endYear;
+    if (startYear === endYear) return startYear;
+    const hasOrdersInEndYear = Array.isArray(w.orders) && w.orders.some((o) => String(o.work_date || '').startsWith(endYear));
+    return hasOrdersInEndYear ? endYear : startYear;
+  };
+
+  // Años disponibles detectados en semanas, órdenes, gastos y jornadas
   const availableYears = useMemo(() => {
     const yearsSet = new Set([currentYear]);
     weeks.forEach(w => {
-      if (w.startDate) yearsSet.add(w.startDate.split('-')[0]);
-      if (w.endDate) yearsSet.add(w.endDate.split('-')[0]);
+      const cy = getCanonicalWeekYear(w);
+      if (cy) yearsSet.add(cy);
     });
     orders.forEach(o => {
-      if (o.work_date) yearsSet.add(o.work_date.split('-')[0]);
+      if (o.work_date) yearsSet.add(String(o.work_date).split('-')[0]);
     });
-    return Array.from(yearsSet).sort().reverse();
-  }, [weeks, orders, currentYear]);
+    (fiscalExpenses || []).forEach(e => {
+      const d = e.expense_date || e.month_key;
+      if (d) yearsSet.add(String(d).slice(0, 4));
+    });
+    (fiscalWorkdays || []).forEach(w => {
+      if (w.date) yearsSet.add(String(w.date).slice(0, 4));
+    });
+    return Array.from(yearsSet).filter(y => /^\d{4}$/.test(y)).sort().reverse();
+  }, [weeks, orders, fiscalExpenses, fiscalWorkdays, currentYear]);
 
   // Línea de tiempo ordenada de años: años históricos ascendentes y luego 'ALL'
   const timelineYears = useMemo(() => {
-    const yearsSet = new Set([currentYear]);
-    weeks.forEach(w => {
-      if (w.startDate) yearsSet.add(w.startDate.split('-')[0]);
-      if (w.endDate) yearsSet.add(w.endDate.split('-')[0]);
-    });
-    orders.forEach(o => {
-      if (o.work_date) yearsSet.add(o.work_date.split('-')[0]);
-    });
-    const sortedYears = Array.from(yearsSet).filter(Boolean).sort();
+    const sortedYears = [...availableYears].sort();
     return [...sortedYears, 'ALL'];
-  }, [weeks, orders, currentYear]);
+  }, [availableYears]);
 
   const currentYearIndex = timelineYears.indexOf(selectedYear);
   const canGoBackYear = currentYearIndex > 0;
@@ -276,14 +285,14 @@ export default function HistoryView({
     }
   };
 
-  // Semanas filtradas por año seleccionado
+  // Semanas filtradas por año canónico único (cero doble conteo entre años)
   const yearWeeks = useMemo(() => {
     if (selectedYear === 'ALL') return weeks;
-    return weeks.filter(w => (w.startDate && w.startDate.startsWith(selectedYear)) || (w.endDate && w.endDate.startsWith(selectedYear)));
+    return weeks.filter(w => getCanonicalWeekYear(w) === selectedYear);
   }, [weeks, selectedYear]);
 
-  const totalPaidWeeks = yearWeeks.filter(w => w.isPaid).reduce((sum, w) => sum + (w.totalEarnings || 0), 0);
-  const totalPendingWeeks = yearWeeks.filter(w => !w.isPaid).reduce((sum, w) => sum + (w.totalEarnings || 0), 0);
+  const totalPaidWeeks = yearWeeks.reduce((sum, w) => sum + (Number(w.paidEarnings) || 0), 0);
+  const totalPendingWeeks = yearWeeks.reduce((sum, w) => sum + (Number(w.pendingEarnings) || 0), 0);
   const paidWeeksCount = yearWeeks.filter(w => w.isPaid).length;
   const pendingWeeksCount = yearWeeks.filter(w => !w.isPaid).length;
 
@@ -347,8 +356,10 @@ export default function HistoryView({
   }, [orders, selectedYear]);
 
   const totalAllEarnings = yearOrders.filter(o => o.status === 'Completado').reduce((sum, o) => sum + (parseFloat(o.rate_calculated) || 0), 0);
-  const totalPaid = yearOrders.filter(o => o.status === 'Completado' && o.payment_status === 'Cobrado').reduce((sum, o) => sum + (parseFloat(o.rate_calculated) || 0), 0);
-  const totalPending = yearOrders.filter(o => o.status === 'Completado' && o.payment_status !== 'Cobrado').reduce((sum, o) => sum + (parseFloat(o.rate_calculated) || 0), 0);
+  // Cobrado / Pendiente del Historial = mismos montos liquidados que Semanal y Mensual
+  // (respeta faltantes de pago, ajustes del recibo y semanas solo-recibo)
+  const totalPaid = totalPaidWeeks;
+  const totalPending = totalPendingWeeks;
   const totalFeetAll = yearOrders.filter(o => o.status === 'Completado').reduce((sum, o) => sum + (parseFloat(o.drop_footage) || 0), 0);
   const completedOrdersCount = yearOrders.filter(o => o.status === 'Completado').length;
 
@@ -368,11 +379,12 @@ export default function HistoryView({
     return 'text-xl sm:text-2xl';
   };
 
-  // Keep selectedWeekModal updated if summaryData refreshes
+  // Keep selectedWeekModal updated if summaryData refreshes (or close if receipt-only week was deleted)
   useEffect(() => {
-    if (selectedWeekModal && weeks.length > 0) {
+    if (selectedWeekModal) {
       const updated = weeks.find(w => w.key === selectedWeekModal.key);
       if (updated) setSelectedWeekModal(updated);
+      else setSelectedWeekModal(null);
     }
   }, [summaryData]);
 
@@ -528,22 +540,13 @@ export default function HistoryView({
       });
 
       if (res.ok) {
-        if (receiptPhotoPreview && typeof window !== 'undefined') {
+        // Limpiar cualquier copia antigua en localStorage (los comprobantes ahora viven en IndexedDB week_receipts)
+        if (typeof window !== 'undefined') {
           try {
-            if (typeof receiptPhotoPreview === 'string' && receiptPhotoPreview.length < 500000) {
-              localStorage.setItem('receipt_' + confirmPaymentWeek.key, receiptPhotoPreview);
-            }
-            localStorage.setItem('receipt_fn_' + confirmPaymentWeek.key, receiptFileName || 'comprobante.pdf');
-            if (reconciliationResult) {
-              localStorage.setItem('receipt_audit_' + confirmPaymentWeek.key, JSON.stringify(reconciliationResult));
-            }
-          } catch (lsErr) {
-            console.warn('localStorage error:', lsErr);
-          }
-        } else if (!receiptPhotoPreview && typeof window !== 'undefined') {
-          localStorage.removeItem('receipt_' + confirmPaymentWeek.key);
-          localStorage.removeItem('receipt_fn_' + confirmPaymentWeek.key);
-          localStorage.removeItem('receipt_audit_' + confirmPaymentWeek.key);
+            localStorage.removeItem('receipt_' + confirmPaymentWeek.key);
+            localStorage.removeItem('receipt_fn_' + confirmPaymentWeek.key);
+            localStorage.removeItem('receipt_audit_' + confirmPaymentWeek.key);
+          } catch (_) {}
         }
         setConfirmPaymentWeek(null);
         setReceiptPhotoPreview(null);
@@ -702,6 +705,7 @@ ${jobLines}
             viewMode="classic"
             hideModeToggle={true}
             focusDateRequest={focusDateRequest}
+            techName={techDefaultName}
           />
         </div>
       )}
@@ -1495,7 +1499,7 @@ ${jobLines}
                     title="Tocar para marcar como pendiente"
                   >
                     <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                    <span className="truncate whitespace-nowrap">Cobrado: ${selectedWeekModal.totalEarnings.toFixed(2)}</span>
+                    <span className="truncate whitespace-nowrap">Cobrado: ${(selectedWeekModal.paidEarnings ?? selectedWeekModal.totalEarnings ?? 0).toFixed(2)}</span>
                   </button>
                 ) : (
                   <button
@@ -1616,7 +1620,13 @@ ${jobLines}
                     <button
                       type="button"
                       onClick={() => {
-                        if (confirmPaymentWeek?.key) {
+                        // Solo borrar en servidor si el recibo ya estaba guardado en esa semana; si es una vista previa nueva, solo limpiar el formulario
+                        const isSavedReceipt = Boolean(
+                          confirmPaymentWeek?.key &&
+                          confirmPaymentWeek?.receipt_photo &&
+                          confirmPaymentWeek.receipt_photo === receiptPhotoPreview
+                        );
+                        if (isSavedReceipt) {
                           handleDeleteReceipt(confirmPaymentWeek.key);
                         } else {
                           setReceiptPhotoPreview(null);

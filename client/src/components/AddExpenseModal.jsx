@@ -5,7 +5,6 @@ import {
   AlertCircle, SlidersHorizontal, RotateCcw, ZoomIn, Briefcase, User, Hotel, HeartPulse
 } from 'lucide-react';
 import { getLocalDateStr } from '../utils/dateUtils';
-import { compressImageFile } from '../utils/watermark';
 import AddExtraTripModal from './AddExtraTripModal';
 import { deleteWorkdayTrip } from '../services/workdayService';
 
@@ -66,15 +65,43 @@ export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initi
   const [showTripModal, setShowTripModal] = useState(false);
   const [attachedTrip, setAttachedTrip] = useState(null);
 
+  // Sincronizar configuración de millas, resetear formulario limpio y revocar Blob URLs al abrir/cerrar
   useEffect(() => {
-    try {
-      const cached = localStorage.getItem('xfinity_cached_settings');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        setIsMileageEnabled(parsed.mileage_tracking_enabled === '1' || parsed.mileage_tracking_enabled === true);
-      }
-    } catch (_) {}
-  }, [isOpen]);
+    if (isOpen) {
+      setAmount('');
+      setDescription('');
+      setExpenseDate(initialDate || getLocalDateStr());
+      setError(null);
+      setPreviewEnlargedPhoto(null);
+      setAttachedTrip(null);
+      setReceiptFiles([]);
+      setReceiptPreviews((prev) => {
+        prev.forEach((url) => {
+          if (url && url.startsWith('blob:')) {
+            try { URL.revokeObjectURL(url); } catch (_) {}
+          }
+        });
+        return [];
+      });
+      try {
+        const cached = localStorage.getItem('xfinity_cached_settings');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          setIsMileageEnabled(parsed.mileage_tracking_enabled === '1' || parsed.mileage_tracking_enabled === true);
+        }
+      } catch (_) {}
+    } else {
+      setReceiptPreviews((prev) => {
+        prev.forEach((url) => {
+          if (url && url.startsWith('blob:')) {
+            try { URL.revokeObjectURL(url); } catch (_) {}
+          }
+        });
+        return [];
+      });
+      setReceiptFiles([]);
+    }
+  }, [isOpen, initialDate]);
 
   if (!isOpen) return null;
 
@@ -157,6 +184,25 @@ export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initi
     }
   };
 
+  const rollbackAttachedTrip = async (tripToRemove = attachedTrip) => {
+    if (tripToRemove?.id) {
+      try {
+        await deleteWorkdayTrip({
+          date: tripToRemove.date || expenseDate || getLocalDateStr(),
+          tripId: tripToRemove.id
+        });
+      } catch (_) {}
+    }
+    setAttachedTrip(null);
+  };
+
+  const handleSafeClose = async () => {
+    if (attachedTrip) {
+      await rollbackAttachedTrip(attachedTrip);
+    }
+    onClose();
+  };
+
   const numParsed = parseFloat(String(amount).replace(/[^0-9.]/g, ''));
   const displayAmount = !isNaN(numParsed) && numParsed > 0 ? `$${numParsed.toFixed(2)}` : '$0.00';
 
@@ -184,7 +230,7 @@ export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initi
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleSafeClose}
             className="w-8 h-8 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-slate-400 hover:text-white transition shrink-0 ml-2"
             title="Cerrar ventana"
           >
@@ -423,6 +469,7 @@ export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initi
                   type="button"
                   onClick={() => {
                     setExpenseScope('personal');
+                    if (attachedTrip) rollbackAttachedTrip(attachedTrip);
                     if (!PERSONAL_CATEGORIES.some((c) => c.id === category)) {
                       setCategory(PERSONAL_CATEGORIES[0].id);
                     }
@@ -490,6 +537,7 @@ export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initi
                     <button
                       type="button"
                       onClick={async () => {
+                        if (!window.confirm('¿Quitar este viaje extra y descontar sus millas de la jornada?')) return;
                         if (attachedTrip.id) {
                           await deleteWorkdayTrip({
                             date: attachedTrip.date || expenseDate || getLocalDateStr(),
@@ -548,7 +596,13 @@ export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initi
                 <input
                   type="date"
                   value={expenseDate}
-                  onChange={(e) => setExpenseDate(e.target.value)}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    if (attachedTrip && attachedTrip.date && attachedTrip.date !== nextDate) {
+                      rollbackAttachedTrip(attachedTrip);
+                    }
+                    setExpenseDate(nextDate);
+                  }}
                   className="w-full bg-[#16202c] border border-white/10 focus:border-rose-500/50 rounded-xl py-2 pl-9 pr-3 text-xs text-white outline-none transition font-mono"
                 />
               </div>
@@ -647,7 +701,7 @@ export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initi
           <div className="px-4 py-3 border-t border-white/10 bg-slate-900/80 flex items-center justify-between gap-3 shrink-0">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleSafeClose}
               disabled={loading}
               className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-bold rounded-xl transition active:scale-95 border border-white/10"
             >
@@ -730,7 +784,16 @@ export default function AddExpenseModal({ isOpen, onClose, onExpenseAdded, initi
         activeDate={expenseDate || getLocalDateStr()}
         initialDestination={category === 'Combustible' ? 'Gasolinera' : category === 'Herramientas' ? 'Home Depot' : ''}
         initialReason={`Traslado para gasto de negocio: ${category}`}
-        onTripSaved={(updatedWorkday, tripData) => {
+        onTripSaved={async (updatedWorkday, tripData) => {
+          // Si ya existía un viaje adjunto y el usuario pulsó "Modificar", eliminar el anterior para evitar duplicados
+          if (attachedTrip?.id && tripData?.id && String(attachedTrip.id) !== String(tripData.id)) {
+            try {
+              await deleteWorkdayTrip({
+                date: attachedTrip.date || expenseDate || getLocalDateStr(),
+                tripId: attachedTrip.id
+              });
+            } catch (_) {}
+          }
           setAttachedTrip(tripData);
           setShowTripModal(false);
         }}

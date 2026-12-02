@@ -132,6 +132,7 @@ export default function AddExtraTripModal({
   const originFieldRef = useRef(null);
   const calcReqIdRef = useRef(0);
   const userTouchedOriginModeRef = useRef(false);
+  const lastOneWayRef = useRef(null); // { dest, mode, originLabel, milesOneWay, minutesOneWay, usedFallback, routeComputed }
 
   const effectiveWorkdayOrigin =
     (originCoords?.lat && originCoords?.lng ? originCoords : null) ||
@@ -165,6 +166,7 @@ export default function AddExtraTripModal({
   }, [showSuggestions, showOriginSuggestions]);
 
   useEffect(() => {
+    let cancelled = false;
     if (isOpen) {
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
       if (originDebounceRef.current) clearTimeout(originDebounceRef.current);
@@ -172,11 +174,13 @@ export default function AddExtraTripModal({
       originSearchReqIdRef.current += 1;
       calcReqIdRef.current += 1;
       userTouchedOriginModeRef.current = false;
+      lastOneWayRef.current = null;
 
       const isToday = !activeDate || activeDate === getLocalDateStr();
       const initialMode = !isToday && originCoords?.lat && originCoords?.lng ? 'workday' : 'gps';
 
       setTripDest('');
+      setTripType('round_trip');
       setTripReason(initialReason || '');
       setTripMiles('');
       setSelectedPlaceId(null);
@@ -201,35 +205,15 @@ export default function AddExtraTripModal({
       // Pre-calentar GPS actual en segundo plano cuando es el día de hoy
       if (isToday) {
         requestLiveGpsCoords({ maximumAge: 60000, timeout: 6000 }).then(({ coords }) => {
-          if (coords) setLiveGpsCoords(coords);
+          if (!cancelled && coords) setLiveGpsCoords(coords);
         });
       }
 
       if (Array.isArray(existingTrips)) {
         setDayTrips(existingTrips);
       }
-      if (activeDate) {
-        getWorkday(activeDate).then((wd) => {
-          if (wd?.start_latitude && wd?.start_longitude) {
-            const wdOrigin = { lat: Number(wd.start_latitude), lng: Number(wd.start_longitude) };
-            setWorkdayOriginCoords(wdOrigin);
-            if (!isToday && !userTouchedOriginModeRef.current) {
-              setOriginMode('workday');
-            }
-          }
-          if (!wd?.extra_trips) {
-            setDayTrips([]);
-            return;
-          }
-          try {
-            const parsed = typeof wd.extra_trips === 'string' ? JSON.parse(wd.extra_trips) : wd.extra_trips;
-            setDayTrips(Array.isArray(parsed) ? parsed : []);
-          } catch (_) {
-            setDayTrips([]);
-          }
-        });
-      }
 
+      let pendingInitialDest = null;
       if (initialDestination) {
         const found = frequentPlaces.find((p) => 
           p.id.toLowerCase() === initialDestination.toLowerCase() ||
@@ -240,19 +224,57 @@ export default function AddExtraTripModal({
           const savedAddr = (found.address || '').trim();
           setTripDest(savedAddr);
           setTripReason(initialReason || found.reason || '');
-          if (savedAddr) {
-            handleCalculateTripMiles({
-              dest: savedAddr,
-              type: tripType,
-              destCoordsOverride: null,
-              modeOverride: initialMode
-            });
-          }
+          if (savedAddr) pendingInitialDest = savedAddr;
         } else {
           setTripDest(initialDestination);
         }
       }
+
+      const runInitialCalc = (modeToUse, wdOriginOverride = null) => {
+        if (cancelled || !pendingInitialDest) return;
+        handleCalculateTripMiles({
+          dest: pendingInitialDest,
+          type: 'round_trip',
+          destCoordsOverride: null,
+          modeOverride: modeToUse,
+          workdayOriginOverride: wdOriginOverride
+        });
+      };
+
+      if (activeDate) {
+        getWorkday(activeDate).then((wd) => {
+          if (cancelled) return;
+          let resolvedMode = initialMode;
+          let wdOrigin = null;
+          if (wd?.start_latitude && wd?.start_longitude) {
+            wdOrigin = { lat: Number(wd.start_latitude), lng: Number(wd.start_longitude) };
+            setWorkdayOriginCoords(wdOrigin);
+            if (!isToday && !userTouchedOriginModeRef.current) {
+              setOriginMode('workday');
+              resolvedMode = 'workday';
+            }
+          }
+          if (!wd?.extra_trips) {
+            setDayTrips([]);
+          } else {
+            try {
+              const parsed = typeof wd.extra_trips === 'string' ? JSON.parse(wd.extra_trips) : wd.extra_trips;
+              setDayTrips(Array.isArray(parsed) ? parsed : []);
+            } catch (_) {
+              setDayTrips([]);
+            }
+          }
+          if (!isToday && !originCoords?.lat && pendingInitialDest) {
+            runInitialCalc(resolvedMode, wdOrigin);
+          }
+        });
+      }
+
+      if (pendingInitialDest && (isToday || (originCoords?.lat && originCoords?.lng))) {
+        runInitialCalc(initialMode, originCoords?.lat ? originCoords : null);
+      }
     }
+    return () => { cancelled = true; };
   }, [isOpen, initialDestination, initialReason, activeDate]);
 
   if (!isOpen) return null;
@@ -536,7 +558,8 @@ export default function AddExtraTripModal({
     modeOverride = originMode,
     manualOrigin = manualOriginText,
     manualCoordsOverride = undefined,
-    forceFreshGps = false
+    forceFreshGps = false,
+    workdayOriginOverride = null
   } = {}) => {
     const target = (dest || '').trim();
     if (!target) return;
@@ -546,7 +569,9 @@ export default function AddExtraTripModal({
     setCalcNotice(null);
 
     try {
-      // 1. Resolver coordenadas de destino
+      const resolvedWorkdayOrigin = workdayOriginOverride || effectiveWorkdayOrigin;
+
+      // 1. Resolver coordenadas de destino (nunca usar coordenadas aproximadas o aleatorias)
       let destCoords = null;
       const resolvedDestCoords =
         destCoordsOverride !== undefined
@@ -558,7 +583,16 @@ export default function AddExtraTripModal({
       } else {
         const geo = await geocodeAddressWithMapbox(target);
         if (reqId !== calcReqIdRef.current) return;
-        destCoords = geo?.latitude && geo?.longitude ? [geo.longitude, geo.latitude] : null;
+        if (geo?.latitude && geo?.longitude && !geo.isApproximate) {
+          destCoords = [geo.longitude, geo.latitude];
+        } else {
+          lastOneWayRef.current = null;
+          setCalcNotice({
+            tone: 'amber',
+            text: 'Dirección no encontrada con exactitud. Selecciona una sugerencia de la lista o escribe las millas manualmente.'
+          });
+          return;
+        }
       }
 
       // 2. Resolver coordenadas de origen según el modo híbrido elegido
@@ -588,7 +622,7 @@ export default function AddExtraTripModal({
         } else {
           const geoOrigin = await geocodeAddressWithMapbox(cleanOrigin);
           if (reqId !== calcReqIdRef.current) return;
-          if (geoOrigin?.latitude && geoOrigin?.longitude) {
+          if (geoOrigin?.latitude && geoOrigin?.longitude && !geoOrigin.isApproximate) {
             originLat = geoOrigin.latitude;
             originLng = geoOrigin.longitude;
             if (manualOrigin === manualOriginText) {
@@ -598,16 +632,17 @@ export default function AddExtraTripModal({
         }
 
         if (originLat == null || originLng == null) {
+          lastOneWayRef.current = null;
           setCalcNotice({
             tone: 'amber',
-            text: 'No se pudo ubicar la dirección de salida. Elige una sugerencia de la lista.'
+            text: 'No se pudo ubicar la dirección de salida con exactitud. Elige una sugerencia de la lista.'
           });
           return;
         }
         originLabel = cleanOrigin.split(',')[0].trim();
-      } else if (modeOverride === 'workday' && effectiveWorkdayOrigin) {
-        originLat = effectiveWorkdayOrigin.lat;
-        originLng = effectiveWorkdayOrigin.lng;
+      } else if (modeOverride === 'workday' && resolvedWorkdayOrigin) {
+        originLat = resolvedWorkdayOrigin.lat;
+        originLng = resolvedWorkdayOrigin.lng;
         originLabel = 'Inicio de jornada';
       } else {
         // Modo GPS actual (prioridad) con respaldo automático
@@ -632,9 +667,9 @@ export default function AddExtraTripModal({
           originLng = gpsCoords.lng;
           originLabel = 'tu GPS actual';
           usedLiveGps = true;
-        } else if (effectiveWorkdayOrigin) {
-          originLat = effectiveWorkdayOrigin.lat;
-          originLng = effectiveWorkdayOrigin.lng;
+        } else if (resolvedWorkdayOrigin) {
+          originLat = resolvedWorkdayOrigin.lat;
+          originLng = resolvedWorkdayOrigin.lng;
           originLabel = 'Inicio de jornada (GPS no disponible)';
           usedFallback = true;
         } else {
@@ -647,6 +682,7 @@ export default function AddExtraTripModal({
 
       // 3. Calcular distancia real de manejo (1 tramo) vía Mapbox Directions
       let milesOneWay = 0;
+      let minutesOneWay = 0;
       let routeComputed = false;
       if (destCoords && originLat != null && originLng != null && MAPBOX_TOKEN) {
         try {
@@ -657,6 +693,7 @@ export default function AddExtraTripModal({
             const data = await res.json();
             if (data.routes && data.routes[0]) {
               milesOneWay = Number((data.routes[0].distance * 0.000621371).toFixed(1));
+              minutesOneWay = Math.max(1, Math.round((data.routes[0].duration || 0) / 60));
               routeComputed = true;
             }
           }
@@ -665,6 +702,7 @@ export default function AddExtraTripModal({
 
       if (!routeComputed && destCoords && originLat != null && originLng != null) {
         milesOneWay = Number((getEstimatedDrivingMiles(originLat, originLng, destCoords[1], destCoords[0]) || 0).toFixed(1));
+        minutesOneWay = Math.max(1, Math.round(milesOneWay * 2.2));
         routeComputed = true;
       }
 
@@ -672,12 +710,13 @@ export default function AddExtraTripModal({
 
       // 4. Detección inteligente: ya estás prácticamente en el destino (< 0.3 mi)
       if (routeComputed && milesOneWay < 0.3) {
+        lastOneWayRef.current = null;
         setTripMiles('');
         if (usedLiveGps) {
           setCalcNotice({
             tone: 'amber',
             text: 'Según tu GPS ya estás en este destino (0 mi). Cambia el origen o ingresa las millas.',
-            canSwitchToWorkday: Boolean(effectiveWorkdayOrigin),
+            canSwitchToWorkday: Boolean(resolvedWorkdayOrigin),
             canSwitchToManual: true
           });
         } else {
@@ -690,21 +729,32 @@ export default function AddExtraTripModal({
         return;
       }
 
-      // Respaldo solo si no fue posible geocodificar el destino
       if (!routeComputed) {
-        milesOneWay = 7.0;
-        usedFallback = true;
+        lastOneWayRef.current = null;
+        setCalcNotice({
+          tone: 'amber',
+          text: 'No se pudo calcular la ruta automática. Ingresa las millas manualmente.'
+        });
+        return;
       }
+
+      lastOneWayRef.current = {
+        dest: target,
+        mode: modeOverride,
+        originLabel,
+        milesOneWay,
+        minutesOneWay,
+        usedFallback,
+        routeComputed
+      };
 
       const totalCalculated = type === 'round_trip' ? Number((milesOneWay * 2).toFixed(1)) : milesOneWay;
       setTripMiles(String(totalCalculated));
       setCalcNotice({
         tone: usedFallback ? 'amber' : 'emerald',
-        text: !routeComputed
-          ? `Ruta no encontrada · Referencia ${totalCalculated.toFixed(1)} mi (ajústalo manualmente)`
-          : type === 'round_trip'
-            ? `Desde ${originLabel} · ${milesOneWay.toFixed(1)} mi × 2 = ${totalCalculated.toFixed(1)} mi`
-            : `Desde ${originLabel} · ${milesOneWay.toFixed(1)} mi (Solo ida)`
+        text: type === 'round_trip'
+          ? `Desde ${originLabel} · ${milesOneWay.toFixed(1)} mi × 2 = ${totalCalculated.toFixed(1)} mi`
+          : `Desde ${originLabel} · ${milesOneWay.toFixed(1)} mi (Solo ida)`
       });
     } catch (err) {
       console.warn('Error calculando millas de viaje:', err);
@@ -724,13 +774,26 @@ export default function AddExtraTripModal({
       const currentSelected = frequentPlaces.find((p) => p.id === selectedPlaceId);
       const destinationText = tripDest.trim() || currentSelected?.label || 'Viaje de logística / material';
       const reasonText = tripReason.trim() || currentSelected?.reason || 'Viaje de logística / material';
+      const cached = lastOneWayRef.current;
+      const tripMinutes = cached?.minutesOneWay
+        ? (tripType === 'round_trip' ? cached.minutesOneWay * 2 : cached.minutesOneWay)
+        : Math.round(m * 2.2);
       const updatedWorkday = await addWorkdayTrip({
         date: activeDate,
         destination: destinationText,
         miles: m,
         tripType,
-        reason: reasonText
+        reason: reasonText,
+        minutes: tripMinutes
       });
+
+      if (!updatedWorkday) {
+        setCalcNotice({
+          tone: 'amber',
+          text: 'No se pudo guardar el viaje extra. Inténtalo de nuevo.'
+        });
+        return;
+      }
 
       if (onTripSaved) {
         let savedTripId = null;
@@ -1193,13 +1256,24 @@ export default function AddExtraTripModal({
               </span>
             </div>
 
-            {/* Selector Lineal Compacto: Ida y vuelta vs Solo ida */}
+            {/* Selector Lineal Compacto: Ida y vuelta vs Solo ida (usa caché de 1 tramo sin re-llamar Mapbox) */}
             <div className="flex-1 min-w-0 flex items-center gap-0.5 bg-[#141d2a] p-0.5 rounded-xl border border-white/10 text-[10px] sm:text-[10.5px] font-bold">
               <button
                 type="button"
                 onClick={() => {
+                  if (tripType === 'round_trip') return;
                   setTripType('round_trip');
-                  if (tripDest.trim()) {
+                  const cached = lastOneWayRef.current;
+                  if (cached && cached.dest === tripDest.trim() && cached.mode === originMode && cached.milesOneWay > 0) {
+                    const doubled = Number((cached.milesOneWay * 2).toFixed(1));
+                    setTripMiles(String(doubled));
+                    setCalcNotice({
+                      tone: cached.usedFallback ? 'amber' : 'emerald',
+                      text: `Desde ${cached.originLabel} · ${cached.milesOneWay.toFixed(1)} mi × 2 = ${doubled.toFixed(1)} mi`
+                    });
+                  } else if (parseFloat(tripMiles) > 0) {
+                    setTripMiles(String(Number((parseFloat(tripMiles) * 2).toFixed(1))));
+                  } else if (tripDest.trim()) {
                     handleCalculateTripMiles({ dest: tripDest, type: 'round_trip' });
                   }
                 }}
@@ -1216,8 +1290,18 @@ export default function AddExtraTripModal({
               <button
                 type="button"
                 onClick={() => {
+                  if (tripType === 'one_way') return;
                   setTripType('one_way');
-                  if (tripDest.trim()) {
+                  const cached = lastOneWayRef.current;
+                  if (cached && cached.dest === tripDest.trim() && cached.mode === originMode && cached.milesOneWay > 0) {
+                    setTripMiles(String(cached.milesOneWay));
+                    setCalcNotice({
+                      tone: cached.usedFallback ? 'amber' : 'emerald',
+                      text: `Desde ${cached.originLabel} · ${cached.milesOneWay.toFixed(1)} mi (Solo ida)`
+                    });
+                  } else if (parseFloat(tripMiles) > 0) {
+                    setTripMiles(String(Number((parseFloat(tripMiles) / 2).toFixed(1))));
+                  } else if (tripDest.trim()) {
                     handleCalculateTripMiles({ dest: tripDest, type: 'one_way' });
                   }
                 }}
@@ -1318,7 +1402,7 @@ export default function AddExtraTripModal({
               <div className="flex items-center gap-1.5 min-w-0">
                 <History className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
                 <span className="text-[10.5px] font-bold text-emerald-300 truncate">
-                  Historial de hoy ({dayTrips.length} {dayTrips.length === 1 ? 'viaje' : 'viajes'} · +{dayTripsTotalMiles.toFixed(1)} mi)
+                  {(!activeDate || activeDate === getLocalDateStr()) ? 'Historial de hoy' : `Historial (${activeDate})`} ({dayTrips.length} {dayTrips.length === 1 ? 'viaje' : 'viajes'} · +{dayTripsTotalMiles.toFixed(1)} mi)
                 </span>
               </div>
               <div className="flex items-center gap-1 text-[10px] font-bold text-slate-400 shrink-0">

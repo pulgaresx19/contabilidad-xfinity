@@ -49,7 +49,9 @@ export default function LiveCameraModal({
 
   // Dirección física geocodificada en tiempo real
   const [physicalAddress, setPhysicalAddress] = useState(null);
-  const [lastGeocodedCoords, setLastGeocodedCoords] = useState(null);
+  const lastGeocodedCoordsRef = useRef(null);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
 
   const videoRef = useRef(null);
   const streamRef = useRef(null);
@@ -119,16 +121,16 @@ export default function LiveCameraModal({
     if (onCategoryChange) onCategoryChange(stepId);
   };
 
-  // 1. Reloj en tiempo real continuo
+  // 1. Reloj en tiempo real continuo (1s para reducir carga de renderizado en móvil)
   useEffect(() => {
     if (!isOpen) return;
     const interval = setInterval(() => {
       setCurrentTime(new Date());
-    }, 500);
+    }, 1000);
     return () => clearInterval(interval);
   }, [isOpen]);
 
-  // 2. Seguimiento continuo de GPS con watchPosition de alta precisión
+  // 2. Seguimiento continuo de GPS con watchPosition de alta precisión (sin reiniciarse cada 25m)
   useEffect(() => {
     if (!isOpen) return;
 
@@ -154,7 +156,7 @@ export default function LiveCameraModal({
 
       // Si nos hemos movido más de ~25m o es la primera fijación, geocodificar dirección física en tiempo real
       if (!isGeocodingRef.current) {
-        const last = lastGeocodedCoords;
+        const last = lastGeocodedCoordsRef.current;
         const needsGeocode = !last || (
           Math.hypot(latitude - last.lat, longitude - last.lng) > 0.00025
         );
@@ -163,9 +165,9 @@ export default function LiveCameraModal({
           isGeocodingRef.current = true;
           getPhysicalAddressFromLocation(latitude, longitude)
             .then((addr) => {
-              if (addr) {
+              if (addr && isOpenRef.current) {
                 setPhysicalAddress(addr);
-                setLastGeocodedCoords({ lat: latitude, lng: longitude });
+                lastGeocodedCoordsRef.current = { lat: latitude, lng: longitude };
               }
             })
             .catch(() => {})
@@ -205,7 +207,7 @@ export default function LiveCameraModal({
         watchIdRef.current = null;
       }
     };
-  }, [isOpen, lastGeocodedCoords]);
+  }, [isOpen]);
 
   // 3. Iniciar Stream de Cámara (getUserMedia)
   const startCameraStream = useCallback(async (facing) => {
@@ -264,7 +266,15 @@ export default function LiveCameraModal({
 
     if (!activeStream) {
       console.warn('Could not acquire camera stream:', lastErr);
-      setCameraError(lastErr?.name === 'NotAllowedError' ? 'permission_denied' : 'generic_error');
+      if (isOpenRef.current) {
+        setCameraError(lastErr?.name === 'NotAllowedError' ? 'permission_denied' : 'generic_error');
+      }
+      return;
+    }
+
+    // Si el modal se cerró mientras se concedía la cámara, apagar el hardware de inmediato para evitar fugas
+    if (!isOpenRef.current) {
+      activeStream.getTracks().forEach((t) => t.stop());
       return;
     }
 
@@ -385,10 +395,14 @@ export default function LiveCameraModal({
           const rawBlob = await imageCapture.takePhoto();
           if (rawBlob && rawBlob.size > 1000) {
             sourceImage = await new Promise((resolve, reject) => {
+              const objUrl = URL.createObjectURL(rawBlob);
               const img = new Image();
               img.onload = () => resolve(img);
-              img.onerror = reject;
-              img.src = URL.createObjectURL(rawBlob);
+              img.onerror = (err) => {
+                URL.revokeObjectURL(objUrl);
+                reject(err);
+              };
+              img.src = objUrl;
             });
           }
         } catch (e) {
@@ -474,7 +488,7 @@ export default function LiveCameraModal({
         throw new Error('Error al generar la imagen de evidencia');
       }
 
-      const fileName = `evidencia-${category.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}.jpg`;
+      const fileName = `evidencia-${category.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}-stamped.jpg`;
       const stampedFile = new File([stampedBlob], fileName, {
         type: 'image/jpeg',
         lastModified: Date.now()

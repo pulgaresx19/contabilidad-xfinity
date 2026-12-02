@@ -45,12 +45,7 @@ html.dark body {
    APPLE MAPS (IPHONE STYLE) MAP THEME
    Crisp, clean pastel tones, soft roads and parks matching iOS Maps
    ========================================================================== */
-.apple-maps-style .leaflet-tile-pane {
-  filter: contrast(102%) brightness(101%) saturate(104%) !important;
-}
-
-.apple-maps-style,
-.apple-maps-style .leaflet-container {
+.apple-maps-style {
   background-color: #f7f5f0 !important;
 }
 
@@ -671,15 +666,6 @@ div[data-netlify-drawer],
    ============================================================ */
 .apple-maps-dark {
   background-color: #1c242e !important;
-}
-
-.apple-maps-dark .leaflet-tile-pane {
-  filter: contrast(112%) brightness(98%) hue-rotate(198deg) saturate(135%);
-}
-
-.apple-maps-dark .leaflet-container {
-  background-color: #1c242e !important;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
 }
 
 /* Route Badge (Floating on Route Line) */

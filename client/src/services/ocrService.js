@@ -1,6 +1,7 @@
 import Tesseract from 'tesseract.js';
 import { cleanRawNotes } from '../utils/remarkUtils.js';
-import { calcOrderRate } from '../utils/rateUtils.js';
+import { calcOrderRate, getCachedRateCard } from '../utils/rateUtils.js';
+import { getLocalDateStr } from '../utils/dateUtils.js';
 
 // Normalizer for address keys (for deduplication)
 function normalizeAddrKey(addr) {
@@ -63,7 +64,7 @@ export function parseDispatchLine(line, defaultDate = null, defaultTech = null) 
       const y = dateMatch[3].length === 2 ? '20' + dateMatch[3] : dateMatch[3];
       work_date = `${y}-${m}-${d}`;
     }
-    if (!work_date) work_date = defaultDate || new Date().toISOString().split('T')[0];
+    if (!work_date) work_date = defaultDate || getLocalDateStr();
 
     const tech_id = parts[1] || defaultTech || 'Javier (P0G1)';
     const job_id = (parts[2] || '').replace(/[^0-9]/g, '');
@@ -125,7 +126,7 @@ export function parseDispatchLine(line, defaultDate = null, defaultTech = null) 
       }
     }
 
-    const rate = calcOrderRate({ drop_footage, bore_type }).total;
+    const rate = calcOrderRate({ drop_footage, bore_type }, getCachedRateCard()).total;
 
     return {
       work_date,
@@ -191,8 +192,8 @@ export function parseDispatchLine(line, defaultDate = null, defaultTech = null) 
   cleanLine = cleanLine.replace(/\b4A0\s*/gi, '40 ');
   // Handle Mype: or Nype: -> Type:
   cleanLine = cleanLine.replace(/([0-9.]+)[A-Za-z]{1,2}ype:/gi, '$1 / Type:');
-  // Protect tech code like P0G2
-  cleanLine = cleanLine.replace(/(\d{1,5})([a-zA-Z])/g, (m, p1, p2) => (m.toUpperCase().includes('P0G') ? m : p1 + ' ' + p2));
+  // Protect tech code like P0G2 and street ordinals like 1ST, 2ND, 3RD, 80TH
+  cleanLine = cleanLine.replace(/(\d{1,5})(?!(?:ST|ND|RD|TH)\b)([a-zA-Z])/gi, (m, p1, p2) => (m.toUpperCase().includes('P0G') ? m : p1 + ' ' + p2));
   // Separate street types stuck to street names (when followed by period, comma or space)
   cleanLine = cleanLine.replace(/\b([A-Za-z]{3,})(DR|AVE|ST|RD|LN|CT|WAY|CIR|TRL|BLVD|PKWY|TER|LOOP)[.,]/gi, '$1 $2.');
   cleanLine = cleanLine.replace(/\b([A-Za-z]{3,})(TRL|BLVD|CIR|PKWY)\b/gi, '$1 $2');
@@ -212,19 +213,24 @@ export function parseDispatchLine(line, defaultDate = null, defaultTech = null) 
     const y = dateMatch[3];
     workDate = `${y}-${m}-${d}`;
   }
-  if (!workDate) workDate = new Date().toISOString().split('T')[0];
+  if (!workDate) {
+    const now = new Date();
+    workDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
 
   // Detect Tech ID
   let techId = defaultTech || 'Javier (P0G1)';
   const techMatch = cleanLine.match(/([A-Za-z\s-]+?\([A-Za-z0-9]+\))/i) || cleanLine.match(/(OSDENINY\s*\([^)]+\))/i);
   if (techMatch) techId = techMatch[1].trim();
 
-  // Detect Job ID (6 digits, range 500000 - 999999)
-  let jobMatch = cleanLine.match(/\b([5-9]\d{5})\b/);
+  // Detect Job ID (6 digits; strip matched date token first so valid Job IDs like 202615 aren't rejected)
+  const lineWithoutDate = dateMatch ? cleanLine.replace(dateMatch[0], ' ') : cleanLine;
+  let jobMatch = lineWithoutDate.match(/\b([5-9]\d{5})\b/);
   if (!jobMatch) {
-    const all6 = [...cleanLine.matchAll(/\b(\d{6})\b/g)];
+    const all6 = [...lineWithoutDate.matchAll(/\b(\d{6})\b/g)];
     for (const m of all6) {
-      if (!/202[4-7]/.test(m[1])) {
+      // Skip obvious 6-digit concatenated dates like 222025 only when not preceded by tech/space
+      if (!/^(?:0[1-9]|1[0-2])20\d{2}$/.test(m[1])) {
         jobMatch = m;
         break;
       }
@@ -305,25 +311,31 @@ export function parseDispatchLine(line, defaultDate = null, defaultTech = null) 
     cableType = 'RG-11';
   }
 
-  // Bore Type: aislar el segmento de BORE antes de la siguiente diagonal o token
+  // Bore Type: aislar el segmento de BORE; en fallback revisar solo textAfterAddr (nunca el nombre de la calle, ej. COUNTY ROAD)
   let boreType = 'N';
   const boreSegmentMatch = postJobText.match(/\bBORE[:\s]*([^/]+?)(?=\s*\/|\s*(?:TEMP|OBSTACLES|PREMISE|NBR|REMARKS?)\b|$)/i);
   if (boreSegmentMatch) {
     boreType = extractBoreType(boreSegmentMatch[1]);
   } else {
-    boreType = extractBoreType(postJobText);
+    boreType = extractBoreType(textAfterAddr);
   }
 
-  // Phone
+  // Phone (extraer los 10 dígitos completos en todos los formatos)
   let phone = '';
-  const pMatch = postJobText.match(/(?:P#?|TEL|PHONE|CELL)[:\s]*([0-9\s().-]{10,15})/i) || postJobText.match(/\b(?:\+?1[-.\s]?)?\(?([0-9]{3})\)?[-.\s]?([0-9]{3})[-.\s]?([0-9]{4})\b/) || postJobText.match(/\b(\d{10})\b/);
-  if (pMatch) {
-    const rawDigits = (pMatch[1] || pMatch[0]).replace(/\D/g, '');
+  const labeledPhone = postJobText.match(/(?:P#?|TEL|PHONE|CELL)[:\s]*([0-9\s().-]{10,15})/i);
+  const formattedPhone = postJobText.match(/(?:\+?1[-.\s]?)?\(?([0-9]{3})\)?[-.\s]+([0-9]{3})[-.\s-]+([0-9]{4})\b/);
+  const plainPhone = postJobText.match(/\b(\d{10})\b/);
+  if (labeledPhone) {
+    const rawDigits = labeledPhone[1].replace(/\D/g, '');
     phone = rawDigits.length === 11 && rawDigits.startsWith('1') ? rawDigits.slice(1) : rawDigits;
+  } else if (formattedPhone) {
+    phone = `${formattedPhone[1]}${formattedPhone[2]}${formattedPhone[3]}`;
+  } else if (plainPhone) {
+    phone = plainPhone[1];
   }
 
-  // Rate calculation (usa el motor oficial de tramos B003 - B003.9 y D20)
-  const rate = calcOrderRate({ drop_footage: dropFootage, bore_type: boreType }).total;
+  // Rate calculation (usa el tarifario activo del usuario + motor oficial de tramos B003 - B003.9 y D20)
+  const rate = calcOrderRate({ drop_footage: dropFootage, bore_type: boreType }, getCachedRateCard()).total;
 
   // Obstacles
   let obstacles = 'N';
@@ -385,11 +397,19 @@ function loadImage(source) {
     if (source instanceof HTMLImageElement) return resolve(source);
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = reject;
+    let objectUrl = null;
+    img.onload = () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      resolve(img);
+    };
+    img.onerror = (err) => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      reject(err);
+    };
 
     if (source instanceof Blob || source instanceof File) {
-      img.src = URL.createObjectURL(source);
+      objectUrl = URL.createObjectURL(source);
+      img.src = objectUrl;
     } else if (typeof source === 'string') {
       img.src = source;
     } else {
@@ -492,99 +512,100 @@ export async function recognizeDispatchSheet(imageSource, defaultDate = null, de
     const allLines = [];
 
     const worker = await Tesseract.createWorker('eng');
+    try {
+      // Case A: Table strip with detected rows (< 800px)
+      if (h < 800 && borders.length >= 2) {
+        await worker.setParameters({ tessedit_pageseg_mode: 7 }); // Single text line mode
+        const totalSlices = borders.length - 1;
 
-    // Case A: Table strip with detected rows (< 800px)
-    if (h < 800 && borders.length >= 2) {
-      await worker.setParameters({ tessedit_pageseg_mode: 7 }); // Single text line mode
-      const totalSlices = borders.length - 1;
+        for (let i = 0; i < totalSlices; i++) {
+          const top = borders[i];
+          const sliceH = borders[i + 1] - top;
+          if (sliceH < 10) continue;
 
-      for (let i = 0; i < totalSlices; i++) {
-        const top = borders[i];
-        const sliceH = borders[i + 1] - top;
-        if (sliceH < 10) continue;
+          // Detect red/pink priority highlight in the address cell region [0.22*w .. 0.50*w]
+          let redPixels = 0;
+          let sampledPixels = 0;
+          const xStart = Math.floor(w * 0.22);
+          const xEnd = Math.floor(w * 0.50);
+          for (let sy = top; sy < top + sliceH; sy++) {
+            for (let sx = xStart; sx < xEnd; sx++) {
+              const idx = (sy * w + sx) * 4;
+              const r = data[idx];
+              const g = data[idx + 1];
+              const b = data[idx + 2];
+              sampledPixels++;
+              if (r > 140 && (r - g) >= 22 && r >= b) redPixels++;
+            }
+          }
+          const isRowPriority = sampledPixels > 0 && (redPixels / sampledPixels) > 0.08;
 
-        // Detect red/pink priority highlight in the address cell region [0.22*w .. 0.50*w]
-        let redPixels = 0;
-        let sampledPixels = 0;
-        const xStart = Math.floor(w * 0.22);
-        const xEnd = Math.floor(w * 0.50);
-        for (let sy = top; sy < top + sliceH; sy++) {
-          for (let sx = xStart; sx < xEnd; sx++) {
-            const idx = (sy * w + sx) * 4;
-            const r = data[idx];
-            const g = data[idx + 1];
-            const b = data[idx + 2];
-            sampledPixels++;
-            if (r > 140 && (r - g) >= 22 && r >= b) redPixels++;
+          const scale = 4;
+          const pad = 10;
+          const sliceCanvas = document.createElement('canvas');
+          sliceCanvas.width = w * scale + pad * 2;
+          sliceCanvas.height = sliceH * scale + pad * 2;
+          const sCtx = sliceCanvas.getContext('2d');
+
+          sCtx.fillStyle = '#FFFFFF';
+          sCtx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+          sCtx.imageSmoothingEnabled = true;
+          sCtx.imageSmoothingQuality = 'high';
+          sCtx.drawImage(fullCanvas, 0, top, w, sliceH, pad, pad, w * scale, sliceH * scale);
+
+          // Normalize contrast & grayscale
+          const sData = sCtx.getImageData(0, 0, sliceCanvas.width, sliceCanvas.height);
+          const sd = sData.data;
+          for (let j = 0; j < sd.length; j += 4) {
+            const lum = 0.299 * sd[j] + 0.587 * sd[j + 1] + 0.114 * sd[j + 2];
+            const enhanced = lum > 175 ? 255 : (lum < 95 ? 0 : lum);
+            sd[j] = enhanced;
+            sd[j + 1] = enhanced;
+            sd[j + 2] = enhanced;
+          }
+          sCtx.putImageData(sData, 0, 0);
+
+          if (onProgress) onProgress(Math.round(((i + 1) / totalSlices) * 90));
+
+          const res = await worker.recognize(sliceCanvas);
+          let line = (res.data.text || '').trim();
+          if (line) {
+            allLines.push(line);
+            const parsed = parseDispatchLine(line, defaultDate, defaultTech);
+            if (parsed) {
+              if (isRowPriority) parsed.is_priority = 1;
+              ordersList.push(parsed);
+            }
           }
         }
-        const isRowPriority = sampledPixels > 0 && (redPixels / sampledPixels) > 0.08;
+      }
 
-        const scale = 4;
-        const pad = 10;
-        const sliceCanvas = document.createElement('canvas');
-        sliceCanvas.width = w * scale + pad * 2;
-        sliceCanvas.height = sliceH * scale + pad * 2;
-        const sCtx = sliceCanvas.getContext('2d');
+      // Case B: Full camera photo or fallback if slice pass found no orders
+      if (ordersList.length === 0) {
+        await worker.setParameters({ tessedit_pageseg_mode: 6 }); // Uniform block of text
+        const scaledCanvas = document.createElement('canvas');
+        const targetWidth = Math.min(2400, Math.max(1600, w * 2));
+        const targetHeight = Math.round((h * targetWidth) / w);
+        scaledCanvas.width = targetWidth;
+        scaledCanvas.height = targetHeight;
+        const scCtx = scaledCanvas.getContext('2d');
+        scCtx.imageSmoothingEnabled = true;
+        scCtx.imageSmoothingQuality = 'high';
+        scCtx.drawImage(fullCanvas, 0, 0, targetWidth, targetHeight);
 
-        sCtx.fillStyle = '#FFFFFF';
-        sCtx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
-        sCtx.imageSmoothingEnabled = true;
-        sCtx.imageSmoothingQuality = 'high';
-        sCtx.drawImage(fullCanvas, 0, top, w, sliceH, pad, pad, w * scale, sliceH * scale);
+        if (onProgress) onProgress(60);
+        const res = await worker.recognize(scaledCanvas);
+        const lines = (res.data.text || '').split('\n').map(l => l.trim()).filter(Boolean);
+        allLines.push(...lines);
 
-        // Normalize contrast & grayscale
-        const sData = sCtx.getImageData(0, 0, sliceCanvas.width, sliceCanvas.height);
-        const sd = sData.data;
-        for (let j = 0; j < sd.length; j += 4) {
-          const lum = 0.299 * sd[j] + 0.587 * sd[j + 1] + 0.114 * sd[j + 2];
-          const enhanced = lum > 175 ? 255 : (lum < 95 ? 0 : lum);
-          sd[j] = enhanced;
-          sd[j + 1] = enhanced;
-          sd[j + 2] = enhanced;
-        }
-        sCtx.putImageData(sData, 0, 0);
-
-        if (onProgress) onProgress(Math.round(((i + 1) / totalSlices) * 90));
-
-        const res = await worker.recognize(sliceCanvas);
-        let line = (res.data.text || '').trim();
-        if (line) {
-          allLines.push(line);
+        for (const line of lines) {
           const parsed = parseDispatchLine(line, defaultDate, defaultTech);
-          if (parsed) {
-            if (isRowPriority) parsed.is_priority = 1;
-            ordersList.push(parsed);
-          }
+          if (parsed) ordersList.push(parsed);
         }
       }
+    } finally {
+      await worker.terminate();
     }
-
-    // Case B: Full camera photo or fallback if slice pass found no orders
-    if (ordersList.length === 0) {
-      await worker.setParameters({ tessedit_pageseg_mode: 6 }); // Uniform block of text
-      const scaledCanvas = document.createElement('canvas');
-      const targetWidth = Math.min(2400, Math.max(1600, w * 2));
-      const targetHeight = Math.round((h * targetWidth) / w);
-      scaledCanvas.width = targetWidth;
-      scaledCanvas.height = targetHeight;
-      const scCtx = scaledCanvas.getContext('2d');
-      scCtx.imageSmoothingEnabled = true;
-      scCtx.imageSmoothingQuality = 'high';
-      scCtx.drawImage(fullCanvas, 0, 0, targetWidth, targetHeight);
-
-      if (onProgress) onProgress(60);
-      const res = await worker.recognize(scaledCanvas);
-      const lines = (res.data.text || '').split('\n').map(l => l.trim()).filter(Boolean);
-      allLines.push(...lines);
-
-      for (const line of lines) {
-        const parsed = parseDispatchLine(line, defaultDate, defaultTech);
-        if (parsed) ordersList.push(parsed);
-      }
-    }
-
-    await worker.terminate();
 
     // Deduplicate
     const finalOrders = [];
@@ -597,8 +618,10 @@ export async function recognizeDispatchSheet(imageSource, defaultDate = null, de
         if (seenAddresses.has(addrKey)) continue;
         seenAddresses.add(addrKey);
       }
-      if (seenJobs.has(o.job_id)) continue;
-      seenJobs.add(o.job_id);
+      if (o.job_id) {
+        if (seenJobs.has(o.job_id)) continue;
+        seenJobs.add(o.job_id);
+      }
       finalOrders.push(o);
     }
 

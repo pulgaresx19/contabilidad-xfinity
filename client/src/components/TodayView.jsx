@@ -7,6 +7,7 @@ import {
   FileText, Ruler
 } from 'lucide-react';
 import AddJobModal from './AddJobModal';
+import VisitedSiteToggle, { isMileageTrackingEnabled } from './VisitedSiteToggle';
 import EditJobModal from './EditJobModal';
 import ShareReportModal from './ShareReportModal';
 import UberDriverView from './UberDriverView';
@@ -20,7 +21,7 @@ import { getCustomerSmsUrl, formatPhoneDisplay } from '../utils/smsUtils';
 import { getOrderRemark, getOrderFieldBadges, getBoreInfo, formatCableType } from '../utils/remarkUtils';
 import ZoomableImageViewer from './ZoomableImageViewer';
 import { parseAdjustmentItems, formatAdjustmentReason, calculateNetAdjustment } from '../utils/adjustmentUtils';
-import { calcOrderRate, normalizeRateCard, DEFAULT_RATE_CARD } from '../utils/rateUtils';
+import { calcOrderRate, getCachedRateCard } from '../utils/rateUtils';
 
 export default function TodayView({ 
   orders, 
@@ -94,6 +95,8 @@ export default function TodayView({
   const [localSharedMap, setLocalSharedMap] = useState({});
   const [cancelModalOrder, setCancelModalOrder] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [cancelVisitedSite, setCancelVisitedSite] = useState(true);
+  const [showCancelVisitedQuestion, setShowCancelVisitedQuestion] = useState(false);
   const [cancelPhotoFiles, setCancelPhotoFiles] = useState([]);
   const [cancelPhotoPreviews, setCancelPhotoPreviews] = useState([]);
   const [savingCancel, setSavingCancel] = useState(false);
@@ -155,7 +158,7 @@ export default function TodayView({
   }, [orders, activeDate]);
   const dayPending = dayOrders.filter(o => o.status === 'Pendiente');
   const dayCompleted = dayOrders.filter(o => o.status === 'Completado');
-  const dayCancelled = dayOrders.filter(o => o.status === 'No Realizado');
+  const dayCancelled = dayOrders.filter(o => o.status === 'No Realizado' || o.status === 'Cancelado');
   const dayEarnings = dayCompleted.reduce((sum, o) => sum + (o.rate_calculated || 0), 0);
   const dayFeet = dayCompleted.reduce((sum, o) => sum + (o.drop_footage || 0), 0);
 
@@ -165,26 +168,21 @@ export default function TodayView({
     return true;
   });
 
-  // Base calculation without manual adjustment (uses active rate_card with safe fallback)
-  const getActiveRateCard = () => {
-    try {
-      const cached = JSON.parse(localStorage.getItem('xfinity_cached_settings') || '{}');
-      if (cached.rate_card) return normalizeRateCard(cached.rate_card);
-    } catch (_) {}
-    return DEFAULT_RATE_CARD;
-  };
+  // Base calculation without manual adjustment (uses memoized rate_card cache)
+  const getActiveRateCard = () => getCachedRateCard();
 
   const getOrderBaseCalculation = (order) => {
     const card = getActiveRateCard();
-    const baseRate = parseFloat(card?.B003?.price) || 100;
-    if (!order) return { base: baseRate, dwBonus: 0, roadBoreBonus: 0, footageBonus: 0, autoSubtotal: baseRate };
+    const defaultBase = Number(card?.B003?.price ?? 100);
+    if (!order) return { base: defaultBase, dwBonus: 0, roadBoreBonus: 0, footageBonus: 0, autoSubtotal: defaultBase };
     const res = calcOrderRate(order, card);
+    const effectiveBase = order.is_direct_bury ? Number(card?.['873']?.price ?? 45) : defaultBase;
     const dwCode = res.matchedCodes.find(c => c.code === 'D20');
     const rdCode = res.matchedCodes.find(c => c.code === 'B002');
     const dwBonus = dwCode ? dwCode.price : 0;
     const roadBoreBonus = rdCode ? rdCode.price : 0;
     const footageBonus = res.footageExtra || 0;
-    return { base: baseRate, dwBonus, roadBoreBonus, footageBonus, autoSubtotal: res.total };
+    return { base: effectiveBase, dwBonus, roadBoreBonus, footageBonus, autoSubtotal: res.total };
   };
 
   const openAdjustModal = (order) => {
@@ -330,6 +328,8 @@ export default function TodayView({
   const openCancelModal = (order) => {
     setCancelModalOrder(order);
     setCancelReason('');
+    setCancelVisitedSite(true);
+    setShowCancelVisitedQuestion(isMileageTrackingEnabled());
     setCancelPhotoFiles([]);
     setCancelPhotoPreviews([]);
   };
@@ -371,7 +371,8 @@ export default function TodayView({
         body: JSON.stringify({ 
           ...cancelModalOrder, 
           status: 'No Realizado', 
-          cancel_reason: cancelReason.trim() || 'No realizado por inconveniente en la propiedad' 
+          cancel_reason: cancelReason.trim() || 'No realizado por inconveniente en la propiedad',
+          visited_site: showCancelVisitedQuestion ? (cancelVisitedSite ? 1 : 0) : null
         })
       });
 
@@ -540,10 +541,24 @@ export default function TodayView({
     }
   };
 
+  // Sincronizar localSharedMap cuando una orden fue reactivada (whatsapp_shared vuelve a 0)
+  useEffect(() => {
+    if (!Array.isArray(orders) || orders.length === 0) return;
+    setLocalSharedMap((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const ord of orders) {
+        if (next[ord.id] && !ord.whatsapp_shared && ord.status === 'Pendiente') {
+          delete next[ord.id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [orders]);
+
   // Funciones para Reporte WhatsApp (Texto Editable + Fotos Todo en Uno)
   const markOrderAsShared = (order) => {
-    order.whatsapp_shared = 1;
-    order.whatsapp_shared_at = new Date().toISOString();
     setLocalSharedMap((prev) => ({ ...prev, [order.id]: true }));
 
     fetch(`/api/orders/${order.id}/whatsapp-shared`, {
@@ -617,26 +632,9 @@ export default function TodayView({
 ✅ *Estado:* Completado y Verificado`;
   };
 
-  const openShareModal = async (order) => {
+  const openShareModal = (order) => {
+    // ShareReportModal se encarga de cargar las fotos completas del pedido una sola vez
     setShareModalOrder(order);
-    const initialText = getReportText(order);
-    setShareReportText(initialText);
-    setCopiedShareText(false);
-    setLoadingSharePhotos(true);
-
-    try {
-      const res = await fetch(`/api/orders/${order.id}`);
-      const fullOrder = await res.json();
-      const isCancelled = order.status === 'No Realizado' || order.status === 'Cancelado';
-      const photos = (fullOrder.photos || []).filter((p) => 
-        isCancelled ? p.category === 'Constancia No Realizado' : p.category !== 'Constancia No Realizado'
-      );
-      setShareOrderPhotos(photos.length > 0 ? photos : (isCancelled ? (fullOrder.photos || []) : []));
-    } catch (e) {
-      setShareOrderPhotos([]);
-    } finally {
-      setLoadingSharePhotos(false);
-    }
   };
 
   const dataUrlToBlob = (dataUrl) => {
@@ -997,7 +995,7 @@ export default function TodayView({
         <div className="space-y-2.5">
           {visibleOrders.map((order, idx) => {
             const isCompleted = order.status === 'Completado';
-            const isCancelled = order.status === 'No Realizado';
+            const isCancelled = order.status === 'No Realizado' || order.status === 'Cancelado';
             const isPending = order.status === 'Pendiente';
             const hasDrivewayBore = order.bore_type && order.bore_type.includes('DW');
 
@@ -1759,7 +1757,7 @@ export default function TodayView({
                     ${finalEstRate.toFixed(2)}
                   </div>
                   <div className="text-[10px] text-slate-400 font-mono flex items-center justify-center gap-1.5">
-                    <span>Base ${autoSubtotal.toFixed(0)}</span>
+                    <span>Base ${autoSubtotal % 1 === 0 ? autoSubtotal.toFixed(0) : autoSubtotal.toFixed(2)}</span>
                     <span className="text-slate-600">•</span>
                     <span className={currentNetAdj > 0 ? 'text-emerald-400 font-bold' : currentNetAdj < 0 ? 'text-amber-400 font-bold' : 'text-slate-500'}>
                       {currentNetAdj !== 0 
@@ -1937,6 +1935,10 @@ export default function TodayView({
                   )}
                 </div>
               </div>
+
+              {showCancelVisitedQuestion && (
+                <VisitedSiteToggle value={cancelVisitedSite} onChange={setCancelVisitedSite} />
+              )}
 
               {/* Fotos de Constancia del Obstáculo */}
               <div className="space-y-2">

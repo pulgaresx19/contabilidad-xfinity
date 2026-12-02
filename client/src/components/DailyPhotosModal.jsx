@@ -215,7 +215,7 @@ export default function DailyPhotosModal({
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                           onError={(e) => {
                             e.target.onerror = null;
-                            e.target.src = '/uploads/sample_sheet.jpg';
+                            e.target.style.display = 'none';
                           }}
                         />
 

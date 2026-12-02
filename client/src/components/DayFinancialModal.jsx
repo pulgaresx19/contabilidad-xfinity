@@ -62,14 +62,16 @@ export default function DayFinancialModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    let cancelled = false;
     if (workday) {
       setInternalWorkday(workday);
     }
     if (activeDate) {
       getWorkday(activeDate).then((d) => {
-        if (d) setInternalWorkday(d);
+        if (!cancelled && d) setInternalWorkday(d);
       });
     }
+    return () => { cancelled = true; };
   }, [isOpen, workday, activeDate]);
 
   const handleDeleteExtraTrip = async (tripKey) => {
@@ -90,26 +92,32 @@ export default function DayFinancialModal({
 
   const currentWorkday = internalWorkday || workday;
   const effectiveMileage = internalMileageEnabled ?? isMileageEnabled;
+  const isTodayDate = !activeDate || activeDate === getLocalDateStr();
 
   const completedOrders = orders.filter((o) => o.status === 'Completado');
-  const pendingOrders = orders.filter((o) => o.status !== 'Completado' && o.status !== 'No Realizado');
-  const cancelledOrders = orders.filter((o) => o.status === 'No Realizado');
+  const cancelledOrders = orders.filter((o) => o.status === 'No Realizado' || o.status === 'Cancelado');
+  const pendingOrders = orders.filter((o) => o.status !== 'Completado' && o.status !== 'No Realizado' && o.status !== 'Cancelado');
 
   const completedEarnings = completedOrders.reduce((sum, o) => sum + (parseFloat(o.rate_calculated) || 0), 0);
   const pendingEarnings = pendingOrders.reduce((sum, o) => sum + (parseFloat(o.rate_calculated) || 0), 0);
   const totalPotential = completedEarnings + pendingEarnings;
-  const completedFootage = completedOrders.reduce((sum, o) => sum + (parseInt(o.drop_footage, 10) || 0), 0);
+  const completedFootage = Math.round(completedOrders.reduce((sum, o) => sum + (parseFloat(o.drop_footage) || 0), 0));
 
-  const displayMiles = currentWorkday ? (Number(currentWorkday.total_miles) || Number(currentWorkday.drive_miles) || 0) : 0;
-  const displayMinutes = currentWorkday
-    ? (Number(currentWorkday.total_minutes) || (currentWorkday.start_time ? calculateMinutesBetween(currentWorkday.start_time, currentWorkday.end_time || null) : 0))
-    : 0;
-  const hoursWorked = displayMinutes > 0 ? (displayMinutes / 60) : 0;
-  const ratePerHour = hoursWorked > 0 ? (completedEarnings / hoursWorked) : 0;
-  const hasReturn = Number(currentWorkday?.return_miles || 0) > 0;
   const isCompleted = currentWorkday?.status === 'completed';
   const isInProgress = currentWorkday?.status === 'in_progress' && Boolean(currentWorkday?.start_time);
   const isNotStarted = !currentWorkday?.start_time && !isCompleted;
+
+  const displayMiles = currentWorkday ? (Number(currentWorkday.total_miles) || Number(currentWorkday.drive_miles) || 0) : 0;
+  const displayMinutes = currentWorkday
+    ? (isCompleted
+        ? (Number(currentWorkday.total_minutes) || (currentWorkday.start_time && currentWorkday.end_time ? calculateMinutesBetween(currentWorkday.start_time, currentWorkday.end_time) : 0))
+        : (isInProgress && isTodayDate
+            ? calculateMinutesBetween(currentWorkday.start_time, null)
+            : 0))
+    : 0;
+  const hoursWorked = displayMinutes > 0 ? (displayMinutes / 60) : 0;
+  const ratePerHour = hoursWorked > 0 ? (completedEarnings / hoursWorked) : 0;
+  const hasReturn = isCompleted && Number(currentWorkday?.return_miles || 0) > 0;
   const showCockpitBar = Boolean(effectiveMileage);
 
   const extraTrips = (() => {
@@ -479,9 +487,10 @@ export default function DayFinancialModal({
           ) : (
             displayedOrders.map((ord, idx) => {
               const isCompleted = ord.status === 'Completado';
-              const isCancelled = ord.status === 'No Realizado';
+              const isCancelled = ord.status === 'No Realizado' || ord.status === 'Cancelado';
               const isPending = !isCompleted && !isCancelled;
-              const rate = parseFloat(ord.rate_calculated) || 100;
+              const parsedRate = parseFloat(ord.rate_calculated);
+              const rate = isNaN(parsedRate) ? 100 : parsedRate;
               const bore = getBoreInfo(ord.bore_type);
               const isShared = Boolean(ord.whatsapp_shared || ord.whatsapp_shared_at || localSharedMap[ord.id]);
 

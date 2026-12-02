@@ -27,8 +27,8 @@ const PERSONAL_CATEGORIES_SET = new Set([
 ]);
 
 export function isPersonalExpense(exp) {
-  if (exp?.expense_type) return exp.expense_type === 'personal';
-  return PERSONAL_CATEGORIES_SET.has(exp?.category);
+  if (!exp) return false;
+  return exp.expense_type === 'personal' || PERSONAL_CATEGORIES_SET.has(exp.category);
 }
 
 const CATEGORY_ICONS = {
@@ -141,6 +141,7 @@ export default function MonthlyView({
     if (selectedWeekModal && data?.weeks) {
       const updated = data.weeks.find(w => w.key === selectedWeekModal.key);
       if (updated) setSelectedWeekModal(updated);
+      else setSelectedWeekModal(null);
     }
   }, [data]);
 
@@ -212,15 +213,17 @@ ${jobList || '  (Sin órdenes registradas)'}
 
   const handleDeleteExpense = async (id, e) => {
     if (e) e.stopPropagation();
-    if (!confirm('¿Eliminar este gasto?')) return;
+    if (!confirm('¿Eliminar este gasto?')) return false;
     try {
       const res = await fetch(`/api/expenses/${id}`, { method: 'DELETE' });
       if (res.ok) {
         fetchMonthlyData(selectedMonth);
+        return true;
       }
     } catch (err) {
       alert('Error eliminando gasto: ' + err.message);
     }
+    return false;
   };
 
   const handleToggleWeekPayment = async (w, targetStatus, e) => {
@@ -329,22 +332,13 @@ ${jobList || '  (Sin órdenes registradas)'}
         })
       });
       if (res.ok) {
-        if (receiptPhotoPreview && typeof window !== 'undefined') {
+        // Limpiar cualquier copia antigua en localStorage (los comprobantes ahora viven en IndexedDB week_receipts)
+        if (typeof window !== 'undefined') {
           try {
-            if (typeof receiptPhotoPreview === 'string' && receiptPhotoPreview.length < 500000) {
-              localStorage.setItem('receipt_' + confirmPaymentWeek.key, receiptPhotoPreview);
-            }
-            localStorage.setItem('receipt_fn_' + confirmPaymentWeek.key, receiptFileName || 'comprobante.pdf');
-            if (reconciliationResult) {
-              localStorage.setItem('receipt_audit_' + confirmPaymentWeek.key, JSON.stringify(reconciliationResult));
-            }
-          } catch (lsErr) {
-            console.warn('localStorage error:', lsErr);
-          }
-        } else if (!receiptPhotoPreview && typeof window !== 'undefined') {
-          localStorage.removeItem('receipt_' + confirmPaymentWeek.key);
-          localStorage.removeItem('receipt_fn_' + confirmPaymentWeek.key);
-          localStorage.removeItem('receipt_audit_' + confirmPaymentWeek.key);
+            localStorage.removeItem('receipt_' + confirmPaymentWeek.key);
+            localStorage.removeItem('receipt_fn_' + confirmPaymentWeek.key);
+            localStorage.removeItem('receipt_audit_' + confirmPaymentWeek.key);
+          } catch (_) {}
         }
         if (selectedWeekModal?.key === confirmPaymentWeek.key) {
           setSelectedWeekModal(prev => ({
@@ -439,9 +433,15 @@ ${jobList || '  (Sin órdenes registradas)'}
     let persLines = Object.entries(persCatMap).map(([cat, amt]) => `    • ${cat}: -$${amt.toFixed(2)}`).join('\n');
     if (!persLines) persLines = '    • Sin gastos personales registrados';
 
+    let activeTechName = 'Javier (P0G1)';
+    try {
+      const cachedSet = JSON.parse(localStorage.getItem('xfinity_cached_settings') || '{}');
+      if (cachedSet.tech_default) activeTechName = cachedSet.tech_default;
+    } catch (_) {}
+
     return `📊 *REPORTE CONTABLE MENSUAL - XFINITY*
 📅 *Mes:* ${monthLabel}
-👤 *Técnico:* Javier (P0G1)
+👤 *Técnico:* ${activeTechName}
 
 💰 *RESUMEN DE INGRESOS (SEMANAS):*
 • Semanas en el mes: ${totals.totalWeeksCount || 0} (${totals.completedWeeksCount || 0} cobradas)
@@ -568,6 +568,18 @@ ${weeksLines || '  (No hay semanas registradas)'}
     if (!sortByAmountDesc) return list;
     return [...list].sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0));
   }, [expenses, businessExpenses, personalExpenses, expenseScopeFilter, sortByAmountDesc]);
+
+  const { activeCategoryMap, activeCategoryTotal } = useMemo(() => {
+    const map = {};
+    let total = 0;
+    for (const exp of displayedExpenses) {
+      const amt = Number(exp.amount) || 0;
+      const cat = exp.category || 'Otros';
+      map[cat] = (map[cat] || 0) + amt;
+      total += amt;
+    }
+    return { activeCategoryMap: map, activeCategoryTotal: total };
+  }, [displayedExpenses]);
 
   return (
     <div className="space-y-4 max-w-md sm:max-w-lg mx-auto w-full pb-4">
@@ -941,15 +953,15 @@ ${weeksLines || '  (No hay semanas registradas)'}
             </div>
           )}
 
-          {/* Breakdown by Category */}
-          {Object.keys(expensesByCategory).length > 0 && (
+          {/* Breakdown by Category (respeta el filtro activo Todos / Trabajo / Personal) */}
+          {Object.keys(activeCategoryMap).length > 0 && (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
               <span className="text-xs font-bold text-slate-300 block">
-                Distribución de Gastos
+                Distribución de Gastos {expenseScopeFilter === 'business' ? '(Trabajo)' : expenseScopeFilter === 'personal' ? '(Personal)' : ''}
               </span>
               <div className="space-y-1.5">
-                {Object.entries(expensesByCategory).map(([cat, amt]) => {
-                  const percent = totals.totalExpenses > 0 ? Math.round((amt / totals.totalExpenses) * 100) : 0;
+                {Object.entries(activeCategoryMap).map(([cat, amt]) => {
+                  const percent = activeCategoryTotal > 0 ? Math.round((amt / activeCategoryTotal) * 100) : 0;
                   const catCfg = CATEGORY_ICONS[cat] || CATEGORY_ICONS.Otros;
                   const Icon = catCfg.icon;
 
@@ -981,7 +993,7 @@ ${weeksLines || '  (No hay semanas registradas)'}
           <div className="space-y-2">
             <div className="flex items-center justify-between px-1">
               <span className="text-xs font-bold text-slate-300">
-                Historial de Gastos ({expenses.length})
+                Historial de Gastos ({displayedExpenses.length})
               </span>
               {expenses.length > 0 && (
                 <button
@@ -1406,7 +1418,7 @@ ${weeksLines || '  (No hay semanas registradas)'}
                     title="Tocar para marcar como pendiente"
                   >
                     <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                    <span className="truncate whitespace-nowrap">Cobrado: ${(selectedWeekModal.totalEarnings || 0).toFixed(2)}</span>
+                    <span className="truncate whitespace-nowrap">Cobrado: ${(selectedWeekModal.paidEarnings ?? selectedWeekModal.totalEarnings ?? 0).toFixed(2)}</span>
                   </button>
                 ) : (
                   <button
@@ -1472,7 +1484,7 @@ ${weeksLines || '  (No hay semanas registradas)'}
               {/* Tarjeta de Monto y Concepto */}
               <div className="bg-[#141d2a] border border-rose-500/20 rounded-2xl p-4 text-center space-y-1.5 shadow-sm">
                 <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">
-                  Monto Deducible
+                  {isPersonalExpense(selectedExpenseModal) ? 'Gasto Personal (No Deducible)' : 'Monto Deducible (Negocio)'}
                 </span>
                 <div className="text-2xl sm:text-3xl font-black font-mono text-rose-400 drop-shadow-[0_0_10px_rgba(244,63,94,0.2)]">
                   -${Number(selectedExpenseModal.amount || 0).toFixed(2)}
@@ -1583,10 +1595,10 @@ ${weeksLines || '  (No hay semanas registradas)'}
             <div className="px-4 py-3 border-t border-white/10 bg-slate-900/90 flex items-center justify-between gap-2.5 shrink-0">
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   const idToDelete = selectedExpenseModal.id;
-                  setSelectedExpenseModal(null);
-                  handleDeleteExpense(idToDelete);
+                  const deleted = await handleDeleteExpense(idToDelete);
+                  if (deleted) setSelectedExpenseModal(null);
                 }}
                 className="py-2 px-3 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 hover:border-rose-500/40 text-rose-300 font-bold text-xs rounded-xl flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
               >
@@ -1634,14 +1646,27 @@ ${weeksLines || '  (No hay semanas registradas)'}
           title={`Comprobante • Semana ${selectedReceiptModal.week?.displayLabel || selectedReceiptModal.week?.key}`}
           onClose={() => setSelectedReceiptModal(null)}
           extraFooterActions={
-            <button
-              type="button"
-              onClick={() => setSelectedReceiptModal(null)}
-              className="px-6 py-2 bg-[#16202c] hover:bg-[#1e2b3b] text-white border border-white/15 rounded-xl text-xs font-bold transition shadow-xl active:scale-95 cursor-pointer flex items-center gap-1.5"
-            >
-              <X className="h-3.5 w-3.5" />
-              <span>Cerrar</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const wk = selectedReceiptModal.week?.key;
+                  if (wk) handleDeleteReceipt(wk);
+                }}
+                className="px-4 py-2 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/35 rounded-xl text-xs font-bold transition shadow-xl active:scale-95 cursor-pointer flex items-center gap-1.5"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Eliminar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedReceiptModal(null)}
+                className="px-6 py-2 bg-[#16202c] hover:bg-[#1e2b3b] text-white border border-white/15 rounded-xl text-xs font-bold transition shadow-xl active:scale-95 cursor-pointer flex items-center gap-1.5"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Cerrar</span>
+              </button>
+            </>
           }
         />
       )}
@@ -1751,7 +1776,12 @@ ${weeksLines || '  (No hay semanas registradas)'}
                     <button
                       type="button"
                       onClick={() => {
-                        if (confirmPaymentWeek?.key) {
+                        const isSavedReceipt = Boolean(
+                          confirmPaymentWeek?.key &&
+                          confirmPaymentWeek?.receipt_photo &&
+                          confirmPaymentWeek.receipt_photo === receiptPhotoPreview
+                        );
+                        if (isSavedReceipt) {
                           handleDeleteReceipt(confirmPaymentWeek.key);
                         } else {
                           setReceiptPhotoPreview(null);

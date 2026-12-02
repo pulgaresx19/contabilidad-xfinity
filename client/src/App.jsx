@@ -62,33 +62,8 @@ export default function App() {
       }
     } catch (e) {}
 
-    // Initial production sample data if empty
-    const seedOrders = [
-      {
-        id: 18,
-        work_date: getLocalDateStr(),
-        tech_id: 'Javier (P0G1)',
-        job_id: '123456',
-        address: '4260 Main ST',
-        city: 'SKOKIE',
-        zip_code: '60076',
-        phone: '5741234567',
-        call_first: 0,
-        drop_footage: 100,
-        cable_type: 'RG-6',
-        bore_type: 'N',
-        status: 'Pendiente',
-        payment_status: 'Pendiente',
-        rate_calculated: 100,
-        latitude: 42.033592,
-        longitude: -87.7345574,
-        raw_notes: ''
-      }
-    ];
-    setOrders(seedOrders);
-    try {
-      localStorage.setItem('xfinity_cached_orders', JSON.stringify(seedOrders));
-    } catch (e) {}
+    // Fallback vacío limpio (nunca inyectar órdenes ficticias de Skokie si IndexedDB falla)
+    setOrders([]);
   };
 
   const fetchSummary = async () => {
@@ -101,7 +76,7 @@ export default function App() {
           const lightSummary = {
             ...data,
             weeks: Array.isArray(data?.weeks)
-              ? data.weeks.map(({ receipt_photo, orders, ...wRest }) => ({
+              ? data.weeks.map(({ receipt_photo, receipt_filename, orders, ...wRest }) => ({
                   ...wRest,
                   orders: Array.isArray(orders)
                     ? orders.map(({ photos, ...oRest }) => oRest)
@@ -170,9 +145,9 @@ export default function App() {
     init();
   }, []);
 
-  // Guarantee instant fresh data when technician switches to Cierres or Monthly balance
+  // Guarantee instant fresh data when technician switches to Cierres
   useEffect(() => {
-    if (activeTab === 'history' || activeTab === 'monthly') {
+    if (activeTab === 'history') {
       fetchSummary();
       fetchOrders();
     }

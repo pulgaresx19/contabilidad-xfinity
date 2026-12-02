@@ -27,7 +27,7 @@ function classifyBusinessExpense(exp) {
   if (cat.includes('combustible') || cat.includes('gasolina') || cat.includes('fuel') || cat.includes('diésel') || cat.includes('diesel')) {
     return 'fuel';
   }
-  if (cat.includes('vehículo') || cat.includes('vehiculo') || cat.includes('taller') || cat.includes('mantenimiento') || cat.includes('mecánico') || cat.includes('llanta')) {
+  if (cat.includes('vehículo') || cat.includes('vehiculo') || cat.includes('taller') || cat.includes('mantenimiento') || cat.includes('mecánico') || cat.includes('mecanico') || cat.includes('llanta')) {
     return 'maintenance';
   }
   if (cat.includes('herramienta') || cat.includes('material') || cat.includes('insumo')) {
@@ -81,7 +81,9 @@ export function computeFiscalSummary({ year = 'ALL', orders = [], expenses = [],
       const returnMiles = Number(w.return_miles) || 0;
       const extraMiles = Number(w.extra_miles) || extraTrips.reduce((s, t) => s + (Number(t.miles) || 0), 0);
       const rawTotal = Number(w.total_miles) || 0;
-      const computedTotal = rawTotal > 0 ? rawTotal : Number((driveMiles + returnMiles + extraMiles).toFixed(1));
+      const computedTotal = rawTotal > 0
+        ? Math.max(rawTotal, extraMiles)
+        : Number((driveMiles + returnMiles + extraMiles).toFixed(1));
       const routeMiles = Number(Math.max(0, computedTotal - extraMiles).toFixed(1));
       return {
         ...w,
@@ -94,7 +96,7 @@ export function computeFiscalSummary({ year = 'ALL', orders = [], expenses = [],
         totalMinutes: Number(w.total_minutes) || 0
       };
     })
-    .filter((w) => w.totalMiles > 0 || w.extraTrips.length > 0 || w.start_time)
+    .filter((w) => w.totalMiles > 0 || w.extraTrips.length > 0)
     .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
 
   const totalMiles = Number(filteredWorkdays.reduce((sum, w) => sum + w.totalMiles, 0).toFixed(1));
@@ -246,14 +248,29 @@ export function computeFiscalSummary({ year = 'ALL', orders = [], expenses = [],
 
 function cleanPdfText(str) {
   return String(str || '')
-    .replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{FE00}-\u{FEFF}]/gu, '')
+    .replace(/→/g, '->')
+    .replace(/←/g, '<-')
+    .replace(/×/g, 'x')
+    .replace(/[\u{1F000}-\u{1FFFF}\u{2300}-\u{27BF}\u{FE00}-\u{FEFF}\u200D]/gu, '')
     .replace(/[•·]/g, '|')
     .replace(/[–—]/g, '-')
     .replace(/…/g, '...')
     .replace(/[“”]/g, '"')
     .replace(/[‘’]/g, "'")
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function fitPdfText(doc, text, maxWidthMm) {
+  const clean = cleanPdfText(text);
+  if (!clean || maxWidthMm <= 2) return clean;
+  if (doc.getTextWidth(clean) <= maxWidthMm) return clean;
+  let out = clean;
+  while (out.length > 3 && doc.getTextWidth(`${out}...`) > maxWidthMm) {
+    out = out.slice(0, -1);
+  }
+  return `${out}...`;
 }
 
 function createBasePdf({ title, subtitle, techName, yearLabel }) {
@@ -286,7 +303,7 @@ function createBasePdf({ title, subtitle, techName, yearLabel }) {
   doc.setFontSize(8.5);
   doc.setTextColor(203, 213, 225);
   doc.text(
-    cleanPdfText(`Técnico: ${techName || 'Técnico Xfinity'}  |  Período: ${yearLabel}  |  Emitido: ${generatedStr}`),
+    fitPdfText(doc, `Técnico: ${techName || 'Técnico Xfinity'}  |  Período: ${yearLabel}  |  Emitido: ${generatedStr}`, contentWidth),
     margin,
     25.5
   );
@@ -339,13 +356,13 @@ function drawKpiRow(doc, cards, y, margin, contentWidth) {
     doc.setFontSize(11.5);
     if (c.rgb) doc.setTextColor(c.rgb[0], c.rgb[1], c.rgb[2]);
     else doc.setTextColor(15, 23, 42);
-    doc.text(cleanPdfText(c.value), x + 3, y + 11.5);
+    doc.text(fitPdfText(doc, c.value, cardW - 6), x + 3, y + 11.5);
 
     if (c.sub) {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.8);
       doc.setTextColor(100, 116, 139);
-      doc.text(cleanPdfText(c.sub), x + 3, y + 15.8);
+      doc.text(fitPdfText(doc, c.sub, cardW - 6), x + 3, y + 15.8);
     }
   });
   return y + cardH + 5;
@@ -369,7 +386,8 @@ function drawSimpleTable(doc, { columns, rows, startY, margin, contentWidth, pag
     return curY + 6.8;
   };
 
-  if (y > pageHeight - 30) {
+  // Garantizar espacio para encabezado + al menos 1 fila de datos (evita encabezados huérfanos)
+  if (y + 15 > pageHeight - 18) {
     doc.addPage();
     y = 18;
   }
@@ -406,9 +424,7 @@ function drawSimpleTable(doc, { columns, rows, startY, margin, contentWidth, pag
 
     let cx = margin;
     columns.forEach((col) => {
-      const val = cleanPdfText(row[col.key] ?? '');
-      const maxChars = Math.max(8, Math.floor(col.w * 0.56));
-      const truncated = val.length > maxChars ? val.slice(0, maxChars - 3) + '...' : val;
+      const truncated = fitPdfText(doc, row[col.key] ?? '', col.w - 4);
       const tx = col.align === 'right' ? cx + col.w - 2 : cx + 2;
       if (col.colorRgb) doc.setTextColor(col.colorRgb[0], col.colorRgb[1], col.colorRgb[2]);
       else doc.setTextColor(30, 41, 59);
@@ -498,7 +514,15 @@ export function downloadMileageLogPdf(fiscal, techName) {
   });
 
   if (allExtraTrips.length > 0) {
-    if (y > pageHeight - 40) {
+    allExtraTrips.push({
+      _bold: true,
+      date: 'TOTAL',
+      destination: `${allExtraTrips.length} viajes registrados`,
+      type: '-',
+      reason: 'Logística acumulada',
+      miles: `${fiscal.extraMiles.toFixed(1)} mi`
+    });
+    if (y > pageHeight - 48) {
       doc.addPage();
       y = 18;
     }
@@ -586,7 +610,7 @@ export function downloadVehicleExpensesPdf(fiscal, techName) {
     emptyMessage: 'No hay gastos de combustible ni mantenimiento registrados en este período.'
   });
 
-  if (y > pageHeight - 40) {
+  if (y > pageHeight - 48) {
     doc.addPage();
     y = 18;
   }
@@ -596,7 +620,7 @@ export function downloadVehicleExpensesPdf(fiscal, techName) {
     date: e.expense_date || e.month_key || '-',
     category: e.vehicleBucket === 'fuel' ? 'Combustible' : 'Taller / Vehículo',
     description: e.description || e.category || '-',
-    ticket: e.receipt_photo ? 'Adjunto' : 'Sin foto',
+    ticket: (e.receipt_photo || e.receipt_data) ? 'Adjunto' : 'Sin foto',
     amount: formatCurrency(e.amount)
   }));
 
@@ -668,7 +692,7 @@ export function downloadOperatingExpensesPdf(fiscal, techName) {
     pageHeight
   });
 
-  if (y > pageHeight - 40) {
+  if (y > pageHeight - 48) {
     doc.addPage();
     y = 18;
   }
@@ -678,7 +702,7 @@ export function downloadOperatingExpensesPdf(fiscal, techName) {
     date: e.expense_date || e.month_key || '-',
     category: e.category || 'Operación',
     description: e.description || e.category || '-',
-    ticket: e.receipt_photo ? 'Adjunto' : 'Sin foto',
+    ticket: (e.receipt_photo || e.receipt_data) ? 'Adjunto' : 'Sin foto',
     amount: formatCurrency(e.amount)
   }));
 

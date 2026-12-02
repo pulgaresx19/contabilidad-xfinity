@@ -95,6 +95,14 @@ const REMARK_CHIPS = [
     activeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 shadow-xs'
   },
   {
+    id: 'direct_bury',
+    label: 'Direct Bury (873)',
+    icon: '⛏️',
+    isActive: (fd) => Boolean(fd.is_direct_bury),
+    toggle: (fd) => ({ ...fd, is_direct_bury: !fd.is_direct_bury }),
+    activeClass: 'bg-teal-500/20 text-teal-300 border-teal-500/50 shadow-xs'
+  },
+  {
     id: 'temp_cable',
     label: 'Cable Temp',
     icon: '⚡',
@@ -151,6 +159,7 @@ export default function AddJobModal({ isOpen, onClose, onJobAdded, defaultTech, 
     cable_type: 'RG-6',
     bore_type: 'N',
     road_bore_ft: '',
+    is_direct_bury: false,
     is_temp: false,
     premise_access: 'N',
     obstacles: 'N',
@@ -172,6 +181,12 @@ export default function AddJobModal({ isOpen, onClose, onJobAdded, defaultTech, 
   const [searchingAddress, setSearchingAddress] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const debounceTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    };
+  }, []);
 
   // Sync with initialDate and reset form when modal opens
   useEffect(() => {
@@ -197,6 +212,7 @@ export default function AddJobModal({ isOpen, onClose, onJobAdded, defaultTech, 
         cable_type: 'RG-6',
         bore_type: 'N',
         road_bore_ft: '',
+        is_direct_bury: false,
         is_temp: false,
         premise_access: 'N',
         obstacles: 'N',
@@ -215,9 +231,9 @@ export default function AddJobModal({ isOpen, onClose, onJobAdded, defaultTech, 
     }
   }, [isOpen, initialDate, defaultTech]);
 
-  // Debounced search for address suggestions
+  // Debounced search for address suggestions (clears stale lat/lng whenever user edits address manually)
   const handleAddressChange = (val) => {
-    setFormData(prev => ({ ...prev, address: val }));
+    setFormData(prev => ({ ...prev, address: val, latitude: null, longitude: null }));
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
 
     if (!val || val.trim().length < 3) {
@@ -262,10 +278,11 @@ export default function AddJobModal({ isOpen, onClose, onJobAdded, defaultTech, 
     drop_footage: numFootage,
     bore_type: formData.bore_type,
     cable_type: formData.cable_type,
-    road_bore_ft: isRoadBore ? numRoadBoreFt : 0
+    road_bore_ft: isRoadBore ? numRoadBoreFt : 0,
+    is_direct_bury: Boolean(formData.is_direct_bury)
   }, rateCard);
   const currentTotal = rateResult.total;
-  const footageBonus = Math.max(0, rateResult.baseAmount - (rateCard?.B003?.price || 100));
+  const footageBonus = Math.max(0, Number(rateResult.footageExtra) || 0);
   const dwItem = rateResult.matchedCodes?.find(c => c.code === 'D20');
   const boreBonus = dwItem ? dwItem.price : 0;
   const rdItem = rateResult.matchedCodes?.find(c => c.code === 'B002');
@@ -288,11 +305,11 @@ export default function AddJobModal({ isOpen, onClose, onJobAdded, defaultTech, 
       let lat = formData.latitude;
       let lng = formData.longitude;
 
-      // If coordinates weren't already resolved by autocomplete, geocode now
+      // If coordinates weren't already resolved by autocomplete, geocode now (never persist approximate/jittered coords)
       if (!lat || !lng) {
         try {
           const geo = await geocodeAddressWithMapbox(cleanAddress, formData.city, formData.zip_code);
-          if (geo && geo.latitude && geo.longitude) {
+          if (geo && geo.latitude && geo.longitude && !geo.isApproximate) {
             lat = geo.latitude;
             lng = geo.longitude;
           }
@@ -307,6 +324,9 @@ export default function AddJobModal({ isOpen, onClose, onJobAdded, defaultTech, 
         job_id: cleanJobId,
         address: cleanAddress,
         is_priority: formData.is_priority ? 1 : 0,
+        is_direct_bury: formData.is_direct_bury ? 1 : 0,
+        is_temp: formData.is_temp ? 1 : 0,
+        call_first: formData.call_first ? 1 : 0,
         city: (formData.city || '').trim().toUpperCase(),
         phone: cleanPhoneNumber(formData.phone),
         drop_footage: numFootage,
@@ -573,7 +593,7 @@ export default function AddJobModal({ isOpen, onClose, onJobAdded, defaultTech, 
                 type="text"
                 placeholder="Ciudad (ej. Goshen)"
                 value={formData.city}
-                onChange={(e) => setFormData({ ...formData, city: e.target.value.toUpperCase() })}
+                onChange={(e) => setFormData({ ...formData, city: e.target.value.toUpperCase(), latitude: null, longitude: null })}
                 className="w-full h-8.5 bg-[#16202c] border border-white/10 rounded-xl px-2.5 text-white uppercase font-bold focus:outline-none focus:border-cyan-400 text-xs shadow-xs"
               />
             </div>
@@ -586,7 +606,7 @@ export default function AddJobModal({ isOpen, onClose, onJobAdded, defaultTech, 
                 type="text"
                 placeholder="ej. 46526"
                 value={formData.zip_code}
-                onChange={(e) => setFormData({ ...formData, zip_code: e.target.value })}
+                onChange={(e) => setFormData({ ...formData, zip_code: e.target.value, latitude: null, longitude: null })}
                 className="w-full h-8.5 bg-[#16202c] border border-white/10 rounded-xl px-2.5 text-slate-200 font-mono text-xs focus:outline-none focus:border-cyan-400 shadow-xs"
               />
             </div>

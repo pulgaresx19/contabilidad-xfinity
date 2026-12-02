@@ -3,6 +3,8 @@ client/node_modules/
 client/dist/
 uploads/*
 !uploads/.gitkeep
+client/public/uploads/*
+!client/public/uploads/.gitkeep
 *.db
 *.db-journal
 *.db-wal

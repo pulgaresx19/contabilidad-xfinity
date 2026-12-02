@@ -107,23 +107,18 @@ export default function ShareReportModal({ isOpen, order, onClose, onOrderUpdate
     }
   };
 
-  const markOrderAsShared = () => {
-    order.whatsapp_shared = 1;
-    order.whatsapp_shared_at = new Date().toISOString();
+  const markOrderAsShared = async () => {
     setIsSharedState(true);
-    if (onShared && order.id) {
-      onShared(order.id);
-    }
-
-    fetch(`/api/orders/${order.id}/whatsapp-shared`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ shared: true })
-    }).then(() => {
+    try {
+      await fetch(`/api/orders/${order.id}/whatsapp-shared`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shared: true })
+      });
       if (onOrderUpdated) onOrderUpdated();
-    }).catch((err) => {
+    } catch (err) {
       console.error('Error marking as shared:', err);
-    });
+    }
   };
 
   const handleCopyText = async () => {
@@ -138,17 +133,14 @@ export default function ShareReportModal({ isOpen, order, onClose, onOrderUpdate
     setSharing(true);
     const textToSend = (reportText || '').trim();
 
-    // 1. Marcar como compartido
-    markOrderAsShared();
-
-    // 2. Copiar texto al portapapeles como respaldo
+    // 1. Copiar texto al portapapeles como respaldo
     try {
       await navigator.clipboard.writeText(textToSend);
       setCopiedText(true);
     } catch (e) {}
 
     try {
-      // 3. Preparar fotos
+      // 2. Preparar fotos ANTES de marcar como compartido o cerrar el modal
       const filesToShare = [];
       if (orderPhotos.length > 0) {
         for (let i = 0; i < orderPhotos.length; i++) {
@@ -166,8 +158,8 @@ export default function ShareReportModal({ isOpen, order, onClose, onOrderUpdate
               const cleanCat = (p.category || (isCancelled ? 'constancia_no_realizado' : 'evidencia')).replace(/[^a-zA-Z0-9]/g, '_');
               const prefix = isCancelled ? `NoRealizado_${order.job_id}` : `Job_${order.job_id}`;
               const file = new File(
-                [blob], 
-                `${prefix}_${i + 1}_${cleanCat}.jpg`, 
+                [blob],
+                `${prefix}_${i + 1}_${cleanCat}.jpg`,
                 { type: blob.type || 'image/jpeg' }
               );
               filesToShare.push(file);
@@ -178,42 +170,47 @@ export default function ShareReportModal({ isOpen, order, onClose, onOrderUpdate
         }
       }
 
-      const shareTitle = isCancelled 
-        ? `Constancia No Realizado #${order.job_id}` 
+      const shareTitle = isCancelled
+        ? `Constancia No Realizado #${order.job_id}`
         : `Reporte #${order.job_id}`;
 
-      // 4. Compartir nativamente con Web Share (archivos + texto juntos)
+      // 3. Compartir nativamente con Web Share (archivos + texto juntos)
       if (filesToShare.length > 0 && navigator.canShare && navigator.canShare({ files: filesToShare })) {
         await navigator.share({
           title: shareTitle,
           text: textToSend,
           files: filesToShare
         });
+        await markOrderAsShared();
         if (onShared) onShared(order.id);
         onClose();
         return;
       }
 
-      // 5. Compartir nativamente solo texto
+      // 4. Compartir nativamente solo texto
       if (filesToShare.length === 0 && navigator.share && navigator.canShare && navigator.canShare({ text: textToSend })) {
         await navigator.share({
           title: shareTitle,
           text: textToSend
         });
+        await markOrderAsShared();
         if (onShared) onShared(order.id);
         onClose();
         return;
       }
 
-      // 6. Fallback si no hay Web Share: abrir WhatsApp
+      // 5. Fallback si no hay Web Share: abrir WhatsApp
       const waUrl = `https://wa.me/?text=${encodeURIComponent(textToSend)}`;
       window.open(waUrl, '_blank');
+      await markOrderAsShared();
       if (onShared) onShared(order.id);
       onClose();
     } catch (err) {
+      // Si el usuario cancela la hoja nativa (AbortError), NO marcar como compartido ni cerrar el modal
       if (err.name !== 'AbortError') {
         const waUrl = `https://wa.me/?text=${encodeURIComponent(textToSend)}`;
         window.open(waUrl, '_blank');
+        await markOrderAsShared();
         if (onShared) onShared(order.id);
         onClose();
       }
@@ -298,7 +295,7 @@ export default function ShareReportModal({ isOpen, order, onClose, onOrderUpdate
                 Tarifa
               </span>
               <span className="text-xs sm:text-sm font-black font-mono text-emerald-400 truncate block">
-                ${order.rate_calculated || 100}
+                ${order.rate_calculated ?? 100}
               </span>
             </div>
           </div>

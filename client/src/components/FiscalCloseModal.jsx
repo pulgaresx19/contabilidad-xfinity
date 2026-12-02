@@ -35,6 +35,7 @@ export default function FiscalCloseModal({
 
   const triggerDownload = (e, key, fn) => {
     e.stopPropagation();
+    if (loading) return;
     try {
       fn(fiscal, techName);
       setDownloadedKey(key);
@@ -101,11 +102,11 @@ export default function FiscalCloseModal({
 
         {/* 2. Panel KPI Superior 2x2 (Etiquetas neutras sobrias + cifras con color semántico) */}
         <div className="grid grid-cols-2 gap-2 px-4 py-3 bg-[#0d141e]/90 border-b border-white/10 shrink-0">
-          {/* Ingresos 1099 */}
+          {/* Producción completada (referencia; el 1099 oficial lo emite la compañía con lo realmente pagado) */}
           <div className="bg-[#141d2a] border border-emerald-500/25 rounded-2xl py-2 px-3 flex flex-col justify-center shadow-xs">
             <div className="flex items-center justify-between gap-1">
               <span className="text-[10.5px] font-semibold text-slate-300">
-                Ingresos 1099
+                Producción completada
               </span>
               <DollarSign className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
             </div>
@@ -113,7 +114,7 @@ export default function FiscalCloseModal({
               {formatCurrency(fiscal.grossIncome)}
             </span>
             <span className="text-[10px] text-slate-400 truncate">
-              {fiscal.completedJobsCount} {fiscal.completedJobsCount === 1 ? 'trabajo completado' : 'trabajos completados'}
+              {fiscal.completedJobsCount} {fiscal.completedJobsCount === 1 ? 'trabajo' : 'trabajos'} · referencia, no lo cobrado
             </span>
           </div>
 
@@ -214,8 +215,9 @@ export default function FiscalCloseModal({
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
+                  disabled={loading}
                   onClick={(e) => triggerDownload(e, 'mileage', downloadMileageLogPdf)}
-                  className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-semibold border transition active:scale-95 cursor-pointer inline-flex items-center gap-1 ${
+                  className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-semibold border transition active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 ${
                     downloadedKey === 'mileage'
                       ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
                       : 'bg-cyan-500/10 hover:bg-cyan-500/20 border-cyan-500/30 text-cyan-200'
@@ -346,8 +348,9 @@ export default function FiscalCloseModal({
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
+                  disabled={loading}
                   onClick={(e) => triggerDownload(e, 'vehicle', downloadVehicleExpensesPdf)}
-                  className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-semibold border transition active:scale-95 cursor-pointer inline-flex items-center gap-1 ${
+                  className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-semibold border transition active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 ${
                     downloadedKey === 'vehicle'
                       ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
                       : 'bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/30 text-amber-200'
@@ -428,7 +431,7 @@ export default function FiscalCloseModal({
                               <span className="font-medium text-white truncate">
                                 {exp.description || exp.category}
                               </span>
-                              {exp.receipt_photo && (
+                              {(exp.receipt_photo || exp.receipt_data) && (
                                 <Paperclip className="h-3 w-3 text-amber-400 shrink-0" title="Con ticket adjunto" />
                               )}
                             </div>
@@ -479,8 +482,9 @@ export default function FiscalCloseModal({
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
+                  disabled={loading}
                   onClick={(e) => triggerDownload(e, 'operating', downloadOperatingExpensesPdf)}
-                  className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-semibold border transition active:scale-95 cursor-pointer inline-flex items-center gap-1 ${
+                  className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-semibold border transition active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 ${
                     downloadedKey === 'operating'
                       ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
                       : 'bg-indigo-500/10 hover:bg-indigo-500/20 border-indigo-400/30 text-indigo-200'
@@ -556,7 +560,7 @@ export default function FiscalCloseModal({
                               <span className="font-medium text-white truncate">
                                 {exp.description || exp.category}
                               </span>
-                              {exp.receipt_photo && (
+                              {(exp.receipt_photo || exp.receipt_data) && (
                                 <Paperclip className="h-3 w-3 text-indigo-400 shrink-0" title="Con ticket adjunto" />
                               )}
                             </div>

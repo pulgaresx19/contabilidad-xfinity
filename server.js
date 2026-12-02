@@ -10,6 +10,37 @@ const { db, parseDispatchLine, DEFAULT_RATE_CARD, normalizeRateCard, calcOrderRa
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+function getLocalTodayStr() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function deleteWeekReceiptFiles(weekKey) {
+  try {
+    const safeKey = String(weekKey || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const receiptsDir = path.join(__dirname, 'uploads', 'receipts');
+    if (!fs.existsSync(receiptsDir)) return;
+    const prefix = `receipt_${safeKey}.`;
+    for (const file of fs.readdirSync(receiptsDir)) {
+      if (file.startsWith(prefix)) {
+        try { fs.unlinkSync(path.join(receiptsDir, file)); } catch (_) {}
+      }
+    }
+  } catch (_) {}
+}
+
+function purgeUploadsDirectory(rootDir) {
+  if (!fs.existsSync(rootDir)) return;
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const fullPath = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      purgeUploadsDirectory(fullPath);
+    } else if (entry.name !== '.gitkeep' && !entry.name.startsWith('sample_')) {
+      try { fs.unlinkSync(fullPath); } catch (_) {}
+    }
+  }
+}
+
 // Enable CORS & JSON parsing
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
@@ -69,8 +100,13 @@ async function geocodeAddress(address, city = '', zipCode = '') {
       return { lat: cached.lat, lng: cached.lng };
     }
 
-    // 1. Primary: Mapbox Geocoding API v5 (Super fast & accurate for US addresses)
+    // 1. Primary: Mapbox Geocoding API v5 (Super fast & accurate for US addresses; strict relevance/house/city check)
     const mbToken = getMapboxToken();
+    const houseMatch = String(address || '').trim().match(/^(\d+[A-Z]?)\b/i);
+    const inputHouseNum = houseMatch ? houseMatch[1].toUpperCase() : null;
+    const normCity = String(city || '').trim().toUpperCase();
+    const cleanZip5 = String(cleanZip || zipCode || '').trim().slice(0, 5);
+
     if (mbToken) {
       const proximity = state === 'IL' ? '-87.7345,42.0335' : '-85.9766,41.6820';
       for (const q of queries) {
@@ -80,11 +116,21 @@ async function geocodeAddress(address, city = '', zipCode = '') {
           if (mbResp.ok) {
             const mbData = await mbResp.json();
             if (mbData.features && mbData.features.length > 0) {
-              const [lng, lat] = mbData.features[0].center;
-              db.prepare('INSERT OR REPLACE INTO geocache (address_key, lat, lng, display_name) VALUES (?, ?, ?, ?)').run(
-                cacheKey, lat, lng, mbData.features[0].place_name
-              );
-              return { lat, lng };
+              const feat = mbData.features[0];
+              const [lng, lat] = feat.center;
+              const placeTypes = Array.isArray(feat.place_type) ? feat.place_type : [];
+              const relevance = typeof feat.relevance === 'number' ? feat.relevance : 1;
+              const placeUpper = String(feat.place_name || '').toUpperCase();
+              const hasExactType = placeTypes.includes('address') || placeTypes.includes('poi') || Boolean(feat.address);
+              const returnedAddr = feat.address ? String(feat.address).toUpperCase() : null;
+              const cityOrZipMatches = (!normCity && !cleanZip5) || (normCity && placeUpper.includes(normCity)) || (cleanZip5 && placeUpper.includes(cleanZip5));
+              const houseNumberOk = !inputHouseNum || (returnedAddr && returnedAddr === inputHouseNum);
+              if (hasExactType && relevance >= 0.72 && houseNumberOk && cityOrZipMatches) {
+                db.prepare('INSERT OR REPLACE INTO geocache (address_key, lat, lng, display_name) VALUES (?, ?, ?, ?)').run(
+                  cacheKey, lat, lng, feat.place_name
+                );
+                return { lat, lng };
+              }
             }
           }
         } catch (mbErr) {
@@ -94,52 +140,33 @@ async function geocodeAddress(address, city = '', zipCode = '') {
     }
 
     for (const q of queries) {
-      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=1`;
+      const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&q=${encodeURIComponent(q)}&limit=1`;
       const resp = await fetch(url, {
-        headers: { 'User-Agent': 'ContabilidadXFinityApp/1.0 (Comcast Cable Tech Javier)' }
+        headers: { 'User-Agent': 'ContabilidadXFinityApp/1.0 (Comcast Cable Tech)' }
       });
 
       if (resp.ok) {
         const data = await resp.json();
         if (data && data.length > 0) {
-          const lat = parseFloat(data[0].lat);
-          const lng = parseFloat(data[0].lon);
-          db.prepare('INSERT OR REPLACE INTO geocache (address_key, lat, lng, display_name) VALUES (?, ?, ?, ?)').run(
-            cacheKey, lat, lng, data[0].display_name
-          );
-          return { lat, lng };
+          const item = data[0];
+          const displayUpper = String(item.display_name || '').toUpperCase();
+          const cityOrZipMatches = (!normCity && !cleanZip5) || (normCity && displayUpper.includes(normCity)) || (cleanZip5 && displayUpper.includes(cleanZip5));
+          const retHouse = item.address?.house_number ? String(item.address.house_number).toUpperCase() : null;
+          const houseOk = !inputHouseNum || (retHouse && retHouse === inputHouseNum);
+          if (cityOrZipMatches && houseOk && (item.address?.road || retHouse)) {
+            const lat = parseFloat(item.lat);
+            const lng = parseFloat(item.lon);
+            db.prepare('INSERT OR REPLACE INTO geocache (address_key, lat, lng, display_name) VALUES (?, ?, ?, ?)').run(
+              cacheKey, lat, lng, item.display_name
+            );
+            return { lat, lng };
+          }
         }
       }
     }
 
-    // Fallback to City center with small jitter
-    const fallbackTarget = `${effectiveCity}, ${state}, USA`;
-    const fallbackUrl = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(fallbackTarget)}&limit=1`;
-    const fallbackResp = await fetch(fallbackUrl, {
-      headers: { 'User-Agent': 'ContabilidadXFinityApp/1.0 (Comcast Cable Tech Javier)' }
-    });
-
-    if (fallbackResp.ok) {
-      const fallbackData = await fallbackResp.json();
-      if (fallbackData && fallbackData.length > 0) {
-        const jitterLat = (Math.random() - 0.5) * 0.015;
-        const jitterLng = (Math.random() - 0.5) * 0.015;
-        const lat = parseFloat(fallbackData[0].lat) + jitterLat;
-        const lng = parseFloat(fallbackData[0].lon) + jitterLng;
-        db.prepare('INSERT OR REPLACE INTO geocache (address_key, lat, lng, display_name) VALUES (?, ?, ?, ?)').run(
-          cacheKey, lat, lng, fallbackData[0].display_name + ' (Aprox)'
-        );
-        return { lat, lng };
-      }
-    }
-
-    // Default Tech base area fallback (Skokie if IL, Elkhart if IN)
-    const baseLat = (state === 'IL' ? 42.03359 : 41.681995) + (Math.random() - 0.5) * 0.01;
-    const baseLng = (state === 'IL' ? -87.73455 : -85.97667) + (Math.random() - 0.5) * 0.01;
-    db.prepare('INSERT OR REPLACE INTO geocache (address_key, lat, lng, display_name) VALUES (?, ?, ?, ?)').run(
-      cacheKey, baseLat, baseLng, `${effectiveCity}, ${state} (Base)`
-    );
-    return { lat: baseLat, lng: baseLng };
+    // Never persist random city-center or Skokie/Elkhart jitter into SQLite
+    return null;
   } catch (err) {
     console.warn('[Geocoding] Error resolving address:', address, err.message);
   }
@@ -792,7 +819,7 @@ app.post('/api/orders', async (req, res) => {
     }
 
     const orderPayload = {
-      work_date: data.work_date || new Date().toISOString().split('T')[0],
+      work_date: data.work_date || getLocalTodayStr(),
       tech_id: data.tech_id || 'Javier (P0G1)',
       job_id: cleanJobId,
       address: data.address.trim(),
@@ -805,6 +832,7 @@ app.post('/api/orders', async (req, res) => {
       cable_type: data.cable_type || 'RG-6',
       bore_type: data.bore_type || 'N',
       road_bore_ft: parseFloat(data.road_bore_ft) || 0,
+      is_direct_bury: data.is_direct_bury ? 1 : 0,
       is_temp: data.is_temp ? 1 : 0,
       obstacles: data.obstacles || 'N',
       premise_access: data.premise_access || 'N',
@@ -837,6 +865,7 @@ app.post('/api/orders', async (req, res) => {
           cable_type = @cable_type,
           bore_type = @bore_type,
           road_bore_ft = @road_bore_ft,
+          is_direct_bury = @is_direct_bury,
           is_temp = @is_temp,
           obstacles = @obstacles,
           premise_access = @premise_access,
@@ -861,13 +890,13 @@ app.post('/api/orders', async (req, res) => {
     const stmt = db.prepare(`
       INSERT INTO work_orders (
         work_date, tech_id, job_id, address, is_priority, city, zip_code, phone,
-        call_first, drop_footage, cable_type, bore_type, road_bore_ft, is_temp,
+        call_first, drop_footage, cable_type, bore_type, road_bore_ft, is_direct_bury, is_temp,
         obstacles, premise_access, neighbor_notice, raw_notes, rate_calculated,
         manual_adjustment, adjustment_reason,
         status, payment_status, latitude, longitude, route_order
       ) VALUES (
         @work_date, @tech_id, @job_id, @address, @is_priority, @city, @zip_code, @phone,
-        @call_first, @drop_footage, @cable_type, @bore_type, @road_bore_ft, @is_temp,
+        @call_first, @drop_footage, @cable_type, @bore_type, @road_bore_ft, @is_direct_bury, @is_temp,
         @obstacles, @premise_access, @neighbor_notice, @raw_notes, @rate_calculated,
         @manual_adjustment, @adjustment_reason,
         @status, @payment_status, @latitude, @longitude, @route_order
@@ -882,15 +911,22 @@ app.post('/api/orders', async (req, res) => {
   }
 });
 
-// 4. Update order with lat/lng
+// 4. Update order with lat/lng (soporta actualizaciones parciales sin fallar por NOT NULL)
 app.put('/api/orders/:id', async (req, res) => {
   try {
-    const data = req.body;
-    let lat = data.latitude !== undefined && data.latitude !== null ? parseFloat(data.latitude) : null;
-    let lng = data.longitude !== undefined && data.longitude !== null ? parseFloat(data.longitude) : null;
+    const existing = db.prepare('SELECT * FROM work_orders WHERE id = ? OR job_id = ?').get(req.params.id, req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+    const data = req.body || {};
+    const merged = { ...existing, ...data };
+    const explicitlyClearedLat = Object.prototype.hasOwnProperty.call(data, 'latitude') && data.latitude === null;
+    const explicitlyClearedLng = Object.prototype.hasOwnProperty.call(data, 'longitude') && data.longitude === null;
+    let lat = explicitlyClearedLat ? null : (data.latitude !== undefined ? parseFloat(data.latitude) : existing.latitude);
+    let lng = explicitlyClearedLng ? null : (data.longitude !== undefined ? parseFloat(data.longitude) : existing.longitude);
 
-    if (!lat || !lng) {
-      const geo = await geocodeAddress(data.address, data.city, data.zip_code);
+    if ((!lat || !lng) && merged.address) {
+      const geo = await geocodeAddress(merged.address, merged.city, merged.zip_code);
       if (geo) {
         lat = geo.lat;
         lng = geo.lng;
@@ -903,7 +939,7 @@ app.put('/api/orders/:id', async (req, res) => {
         tech_id = @tech_id,
         job_id = @job_id,
         address = @address,
-        is_priority = COALESCE(@is_priority, is_priority, 0),
+        is_priority = @is_priority,
         city = @city,
         zip_code = @zip_code,
         phone = @phone,
@@ -911,7 +947,8 @@ app.put('/api/orders/:id', async (req, res) => {
         drop_footage = @drop_footage,
         cable_type = @cable_type,
         bore_type = @bore_type,
-        road_bore_ft = COALESCE(@road_bore_ft, road_bore_ft, 0),
+        road_bore_ft = @road_bore_ft,
+        is_direct_bury = @is_direct_bury,
         is_temp = @is_temp,
         obstacles = @obstacles,
         premise_access = @premise_access,
@@ -922,46 +959,68 @@ app.put('/api/orders/:id', async (req, res) => {
         adjustment_reason = @adjustment_reason,
         status = @status,
         cancel_reason = @cancel_reason,
+        visited_site = @visited_site,
+        completed_at = @completed_at,
         payment_status = @payment_status,
-        latitude = COALESCE(@latitude, latitude),
-        longitude = COALESCE(@longitude, longitude),
+        latitude = @latitude,
+        longitude = @longitude,
         route_order = COALESCE(@route_order, route_order),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = @id
     `);
 
+    // Solo re-tarifar si cambió algo que afecta el precio; si no, conservar el monto guardado (trabajos viejos/cobrados)
+    const PRICING_FIELDS = ['drop_footage', 'bore_type', 'cable_type', 'road_bore_ft', 'is_direct_bury', 'manual_adjustment'];
+    const pricingChanged = PRICING_FIELDS.some(
+      (k) => Object.prototype.hasOwnProperty.call(data, k) && data[k] !== undefined && String(data[k] ?? '') !== String(existing[k] ?? '')
+    );
+    const rateSource = data.rate_calculated !== undefined
+      ? merged
+      : (pricingChanged ? { ...merged, rate_calculated: undefined } : { ...merged, rate_calculated: existing.rate_calculated });
+
     stmt.run({
-      id: req.params.id,
-      work_date: data.work_date,
-      tech_id: data.tech_id,
-      job_id: data.job_id,
-      address: data.address,
-      is_priority: data.is_priority !== undefined ? (data.is_priority ? 1 : 0) : null,
-      city: data.city,
-      zip_code: data.zip_code || '',
-      phone: data.phone || '',
-      call_first: data.call_first ? 1 : 0,
-      drop_footage: parseFloat(data.drop_footage) || 0,
-      cable_type: data.cable_type || 'RG-6',
-      bore_type: data.bore_type || 'N',
-      road_bore_ft: data.road_bore_ft !== undefined ? (parseFloat(data.road_bore_ft) || 0) : null,
-      is_temp: data.is_temp ? 1 : 0,
-      obstacles: data.obstacles || 'N',
-      premise_access: data.premise_access || 'N',
-      neighbor_notice: data.neighbor_notice || 'N',
-      raw_notes: data.raw_notes !== undefined ? data.raw_notes : '',
-      rate_calculated: resolveOrderRate(data),
-      manual_adjustment: parseFloat(data.manual_adjustment) || 0,
-      adjustment_reason: data.adjustment_reason || '',
-      status: data.status || 'Completado',
-      cancel_reason: data.cancel_reason || '',
-      payment_status: data.payment_status || 'Pendiente',
+      id: existing.id,
+      work_date: merged.work_date || getLocalTodayStr(),
+      tech_id: merged.tech_id || 'Javier (P0G1)',
+      job_id: merged.job_id,
+      address: merged.address,
+      is_priority: merged.is_priority ? 1 : 0,
+      city: merged.city || '',
+      zip_code: merged.zip_code || '',
+      phone: merged.phone || '',
+      call_first: merged.call_first ? 1 : 0,
+      drop_footage: parseFloat(merged.drop_footage) || 0,
+      cable_type: merged.cable_type || 'RG-6',
+      bore_type: merged.bore_type || 'N',
+      road_bore_ft: parseFloat(merged.road_bore_ft) || 0,
+      is_direct_bury: merged.is_direct_bury ? 1 : 0,
+      is_temp: merged.is_temp ? 1 : 0,
+      obstacles: merged.obstacles || 'N',
+      premise_access: merged.premise_access || 'N',
+      neighbor_notice: merged.neighbor_notice || 'N',
+      raw_notes: merged.raw_notes !== undefined ? merged.raw_notes : '',
+      rate_calculated: resolveOrderRate(rateSource),
+      manual_adjustment: parseFloat(merged.manual_adjustment) || 0,
+      adjustment_reason: merged.adjustment_reason || '',
+      status: merged.status || existing.status || 'Pendiente',
+      cancel_reason: merged.cancel_reason || '',
+      visited_site: (merged.status === 'No Realizado' || merged.status === 'Cancelado')
+        ? (merged.visited_site === null || merged.visited_site === undefined ? null : (Number(merged.visited_site) ? 1 : 0))
+        : null,
+      completed_at: (() => {
+        const FINISHED = ['Completado', 'No Realizado', 'Cancelado'];
+        const nowFinished = FINISHED.includes(merged.status);
+        if (!nowFinished) return null;
+        if (FINISHED.includes(existing.status)) return existing.completed_at || data.completed_at || null;
+        return data.completed_at || new Date().toISOString();
+      })(),
+      payment_status: merged.payment_status || existing.payment_status || 'Pendiente',
       latitude: lat,
       longitude: lng,
-      route_order: data.route_order !== undefined ? parseInt(data.route_order, 10) : null
+      route_order: merged.route_order !== undefined && merged.route_order !== null ? parseInt(merged.route_order, 10) : null
     });
 
-    const updated = db.prepare('SELECT * FROM work_orders WHERE id = ?').get(req.params.id);
+    const updated = db.prepare('SELECT * FROM work_orders WHERE id = ?').get(existing.id);
     res.json(updated);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -974,8 +1033,11 @@ app.patch('/api/orders/:id/coords', (req, res) => {
     const { id } = req.params;
     const { latitude, longitude } = req.body;
     if (latitude && longitude) {
-      db.prepare('UPDATE work_orders SET latitude = ?, longitude = ? WHERE id = ?').run(latitude, longitude, id);
-      return res.json({ success: true, id, latitude, longitude });
+      // Acepta ID numérico o número de trabajo (job_id), igual que PUT/DELETE
+      const found = db.prepare('SELECT id FROM work_orders WHERE id = ? OR job_id = ?').get(id, id);
+      if (!found) return res.status(404).json({ error: 'Order not found' });
+      db.prepare('UPDATE work_orders SET latitude = ?, longitude = ? WHERE id = ?').run(latitude, longitude, found.id);
+      return res.json({ success: true, id: found.id, latitude, longitude });
     }
     res.status(400).json({ error: 'Missing coordinates' });
   } catch (err) {
@@ -1006,14 +1068,11 @@ app.post('/api/orders/:id/reactivate', (req, res) => {
     
     const realId = order.id;
 
-    // 1. Eliminar todas las fotos de la orden de la base de datos y del disco
+    // 1. Eliminar todas las fotos de la orden de la base de datos y del disco de forma segura
     const photos = db.prepare('SELECT filename FROM job_photos WHERE work_order_id = ?').all(realId);
     for (const p of photos) {
       if (p.filename) {
-        const filePath = path.join(uploadsDir, p.filename);
-        if (fs.existsSync(filePath)) {
-          try { fs.unlinkSync(filePath); } catch (e) { console.error('Error deleting photo file:', e); }
-        }
+        safeUnlinkInUploads(p.filename);
       }
     }
     db.prepare('DELETE FROM job_photos WHERE work_order_id = ?').run(realId);
@@ -1023,6 +1082,8 @@ app.post('/api/orders/:id/reactivate', (req, res) => {
       UPDATE work_orders SET
         status = 'Pendiente',
         cancel_reason = '',
+        visited_site = NULL,
+        completed_at = NULL,
         whatsapp_shared = 0,
         whatsapp_shared_at = NULL,
         updated_at = CURRENT_TIMESTAMP
@@ -1089,10 +1150,24 @@ app.post('/api/orders/geocode-all', async (req, res) => {
   }
 });
 
-// 4b. Adjust order price and reason directly
+// 4b. Adjust order price and reason directly (recalcula desde el tarifario si rate_calculated no se envía)
 app.post('/api/orders/:id/adjust', (req, res) => {
   try {
-    const { rate_calculated, manual_adjustment, adjustment_reason } = req.body;
+    const existing = db.prepare('SELECT * FROM work_orders WHERE id = ? OR job_id = ?').get(req.params.id, req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+    const { rate_calculated, manual_adjustment, adjustment_reason } = req.body || {};
+    const parsedManual = parseFloat(manual_adjustment) || 0;
+    const hasExplicitRate =
+      rate_calculated !== undefined &&
+      rate_calculated !== null &&
+      rate_calculated !== '' &&
+      !isNaN(Number(rate_calculated));
+    const finalRate = hasExplicitRate
+      ? parseFloat(rate_calculated)
+      : Math.max(0, parseFloat((calcOrderRate(existing, getActiveRateCard()).total + parsedManual).toFixed(2)));
+
     const stmt = db.prepare(`
       UPDATE work_orders SET
         rate_calculated = ?,
@@ -1102,12 +1177,12 @@ app.post('/api/orders/:id/adjust', (req, res) => {
       WHERE id = ?
     `);
     stmt.run(
-      parseFloat(rate_calculated) || 0,
-      parseFloat(manual_adjustment) || 0,
+      finalRate,
+      parsedManual,
       adjustment_reason || '',
-      req.params.id
+      existing.id
     );
-    const updated = db.prepare('SELECT * FROM work_orders WHERE id = ?').get(req.params.id);
+    const updated = db.prepare('SELECT * FROM work_orders WHERE id = ?').get(existing.id);
     res.json({ success: true, order: updated });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1120,9 +1195,11 @@ app.patch('/api/orders/:id/whatsapp-shared', (req, res) => {
     const { shared } = req.body;
     const isShared = shared !== undefined ? (shared ? 1 : 0) : 1;
     const now = isShared ? new Date().toISOString() : null;
+    const found = db.prepare('SELECT id FROM work_orders WHERE id = ? OR job_id = ?').get(req.params.id, req.params.id);
+    if (!found) return res.status(404).json({ error: 'Order not found' });
     db.prepare('UPDATE work_orders SET whatsapp_shared = ?, whatsapp_shared_at = ? WHERE id = ?')
-      .run(isShared, now, req.params.id);
-    const updated = db.prepare('SELECT * FROM work_orders WHERE id = ?').get(req.params.id);
+      .run(isShared, now, found.id);
+    const updated = db.prepare('SELECT * FROM work_orders WHERE id = ?').get(found.id);
     res.json({ success: true, order: updated });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1158,6 +1235,14 @@ app.post('/api/orders/:id/photos', upload.array('photos', 10), async (req, res) 
     const orderId = req.params.id;
     const category = req.body.category || 'General';
     const inserted = [];
+    const foundOrder = db.prepare('SELECT id FROM work_orders WHERE id = ? OR job_id = ?').get(orderId, orderId);
+    if (!foundOrder) {
+      for (const file of (req.files || [])) {
+        try { safeUnlinkInUploads(file.filename); } catch (_) {}
+      }
+      return res.status(404).json({ error: 'Order not found' });
+    }
+    const realOrderId = foundOrder.id;
 
     const stmt = db.prepare(`
       INSERT INTO job_photos (work_order_id, filename, original_name, category)
@@ -1165,26 +1250,27 @@ app.post('/api/orders/:id/photos', upload.array('photos', 10), async (req, res) 
     `);
 
     for (const file of (req.files || [])) {
-      // Backend auto-compression with sharp: guarantees every stored photo stays crisp and lightweight (~180-280KB)
+      // Backend auto-compression with sharp: respeta rotación EXIF y usa buffer para evitar bloqueos de archivo en Windows
       const filePath = path.join(uploadsDir, file.filename);
       try {
-        const meta = await sharp(filePath).metadata();
+        const inputBuf = fs.readFileSync(filePath);
+        const meta = await sharp(inputBuf).metadata();
         if ((meta.width && meta.width > 1280) || (meta.height && meta.height > 1280) || file.size > 350 * 1024) {
-          const tempPath = filePath + '.opt.jpg';
-          await sharp(filePath)
+          const outBuf = await sharp(inputBuf)
+            .rotate()
             .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
             .jpeg({ quality: 75, mozjpeg: true })
-            .toFile(tempPath);
-          fs.renameSync(tempPath, filePath);
+            .toBuffer();
+          fs.writeFileSync(filePath, outBuf);
         }
       } catch (sharpErr) {
         // Fallback silently if format isn't supported by sharp
       }
 
-      const result = stmt.run(orderId, file.filename, file.originalname, category);
+      const result = stmt.run(realOrderId, file.filename, file.originalname, category);
       inserted.push({
         id: result.lastInsertRowid,
-        work_order_id: orderId,
+        work_order_id: realOrderId,
         filename: file.filename,
         original_name: file.originalname,
         category
@@ -1297,40 +1383,41 @@ app.post('/api/batch-import', (req, res) => {
     const stmt = db.prepare(`
       INSERT INTO work_orders (
         work_date, tech_id, job_id, address, is_priority, city, zip_code, phone,
-        call_first, drop_footage, cable_type, bore_type, road_bore_ft, is_temp,
+        call_first, drop_footage, cable_type, bore_type, road_bore_ft, is_direct_bury, is_temp,
         obstacles, premise_access, neighbor_notice, raw_notes, rate_calculated,
         manual_adjustment, adjustment_reason,
         status, payment_status, route_order, latitude, longitude
       ) VALUES (
         @work_date, @tech_id, @job_id, @address, @is_priority, @city, @zip_code, @phone,
-        @call_first, @drop_footage, @cable_type, @bore_type, @road_bore_ft, @is_temp,
+        @call_first, @drop_footage, @cable_type, @bore_type, @road_bore_ft, @is_direct_bury, @is_temp,
         @obstacles, @premise_access, @neighbor_notice, @raw_notes, @rate_calculated,
         @manual_adjustment, @adjustment_reason,
         @status, @payment_status, @route_order, @latitude, @longitude
       )
       ON CONFLICT(job_id) DO UPDATE SET
-        work_date = excluded.work_date,
-        address = excluded.address,
+        work_date = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.work_date ELSE excluded.work_date END,
+        address = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.address ELSE excluded.address END,
         is_priority = excluded.is_priority,
-        city = excluded.city,
-        zip_code = excluded.zip_code,
-        phone = excluded.phone,
-        call_first = excluded.call_first,
-        drop_footage = excluded.drop_footage,
-        cable_type = excluded.cable_type,
-        bore_type = excluded.bore_type,
-        road_bore_ft = excluded.road_bore_ft,
-        is_temp = excluded.is_temp,
-        obstacles = excluded.obstacles,
-        premise_access = excluded.premise_access,
-        neighbor_notice = excluded.neighbor_notice,
-        rate_calculated = CASE WHEN work_orders.payment_status = 'Cobrado' THEN work_orders.rate_calculated ELSE excluded.rate_calculated END,
-        raw_notes = excluded.raw_notes,
+        city = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.city ELSE excluded.city END,
+        zip_code = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.zip_code ELSE excluded.zip_code END,
+        phone = CASE WHEN work_orders.phone IS NOT NULL AND work_orders.phone != '' THEN work_orders.phone ELSE excluded.phone END,
+        call_first = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.call_first ELSE excluded.call_first END,
+        drop_footage = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.drop_footage ELSE excluded.drop_footage END,
+        cable_type = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.cable_type ELSE excluded.cable_type END,
+        bore_type = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.bore_type ELSE excluded.bore_type END,
+        road_bore_ft = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.road_bore_ft ELSE excluded.road_bore_ft END,
+        is_direct_bury = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.is_direct_bury ELSE excluded.is_direct_bury END,
+        is_temp = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.is_temp ELSE excluded.is_temp END,
+        obstacles = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.obstacles ELSE excluded.obstacles END,
+        premise_access = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.premise_access ELSE excluded.premise_access END,
+        neighbor_notice = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.neighbor_notice ELSE excluded.neighbor_notice END,
+        rate_calculated = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') OR work_orders.payment_status = 'Cobrado' THEN work_orders.rate_calculated ELSE MAX(0, excluded.rate_calculated + COALESCE(work_orders.manual_adjustment, 0)) END,
+        raw_notes = CASE WHEN work_orders.raw_notes IS NOT NULL AND work_orders.raw_notes != '' THEN work_orders.raw_notes ELSE excluded.raw_notes END,
         status = CASE WHEN work_orders.status IN ('Completado', 'No Realizado', 'Cancelado') THEN work_orders.status ELSE excluded.status END,
         payment_status = CASE WHEN work_orders.payment_status = 'Cobrado' THEN work_orders.payment_status ELSE excluded.payment_status END,
-        route_order = COALESCE(excluded.route_order, work_orders.route_order),
-        latitude = COALESCE(excluded.latitude, work_orders.latitude),
-        longitude = COALESCE(excluded.longitude, work_orders.longitude),
+        route_order = COALESCE(NULLIF(work_orders.route_order, 0), excluded.route_order),
+        latitude = COALESCE(work_orders.latitude, excluded.latitude),
+        longitude = COALESCE(work_orders.longitude, excluded.longitude),
         updated_at = CURRENT_TIMESTAMP
     `);
 
@@ -1340,7 +1427,7 @@ app.post('/api/batch-import', (req, res) => {
         const rawItem = items[i] || {};
         const cleanJobId = String(rawItem.job_id || '').trim() || `SIN-ID-${Date.now()}-${i + 1}`;
         const item = {
-          work_date: rawItem.work_date || new Date().toISOString().split('T')[0],
+          work_date: rawItem.work_date || getLocalTodayStr(),
           tech_id: rawItem.tech_id || 'Javier (P0G1)',
           job_id: cleanJobId,
           address: String(rawItem.address || '').trim(),
@@ -1353,6 +1440,7 @@ app.post('/api/batch-import', (req, res) => {
           cable_type: rawItem.cable_type || 'RG-6',
           bore_type: rawItem.bore_type || 'N',
           road_bore_ft: parseFloat(rawItem.road_bore_ft) || 0,
+          is_direct_bury: rawItem.is_direct_bury ? 1 : 0,
           is_temp: rawItem.is_temp ? 1 : 0,
           obstacles: rawItem.obstacles || 'N',
           premise_access: rawItem.premise_access || 'N',
@@ -1538,18 +1626,23 @@ app.get('/api/weekly-summary', (req, res) => {
 
       const reportedPay = auditObj ? Number(auditObj.reported_total ?? auditObj.totalPay ?? 0) : 0;
       const auditedDiff = auditObj ? Number(auditObj.difference ?? 0) : 0;
-      let effectiveEarnings = w.totalEarnings;
-      let effectivePaid = w.paidEarnings;
+      let effectiveEarnings = Math.round(w.totalEarnings * 100) / 100;
+      let effectivePaid = Math.round(w.paidEarnings * 100) / 100;
+      let effectivePending = Math.round(w.pendingEarnings * 100) / 100;
 
       if (isPaid && reportedPay > 0) {
-        effectivePaid = reportedPay;
-        effectiveEarnings = Math.max(w.totalEarnings, reportedPay);
+        effectivePaid = Math.round(reportedPay * 100) / 100;
+        effectiveEarnings = Math.round(Math.max(w.totalEarnings, reportedPay) * 100) / 100;
+        if (w.totalEarnings > reportedPay + 0.01) {
+          effectivePending = Math.round((w.totalEarnings - reportedPay) * 100) / 100;
+        }
       }
 
       return {
         ...w,
         totalEarnings: effectiveEarnings,
         paidEarnings: effectivePaid,
+        pendingEarnings: effectivePending,
         settlementTotal: reportedPay > 0 ? reportedPay : null,
         settlementDifference: auditedDiff,
         isPaid,
@@ -1577,9 +1670,9 @@ app.get('/api/weekly-summary', (req, res) => {
 
     res.json({
       summary: {
-        totalAllEarnings,
-        totalPending,
-        totalPaid,
+        totalAllEarnings: Math.round(totalAllEarnings * 100) / 100,
+        totalPending: Math.round(totalPending * 100) / 100,
+        totalPaid: Math.round(totalPaid * 100) / 100,
         totalFeetAll: Math.round(totalFeetAll),
         totalOrdersCount: allOrders.length,
         totalCompletedCount,
@@ -1640,6 +1733,7 @@ app.post('/api/weeks/:key/status', (req, res) => {
                 const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, '_');
                 const receiptsDir = path.join(__dirname, 'uploads', 'receipts');
                 if (!fs.existsSync(receiptsDir)) fs.mkdirSync(receiptsDir, { recursive: true });
+                deleteWeekReceiptFiles(key);
                 const outPath = path.join(receiptsDir, `receipt_${safeKey}.${ext}`);
                 fs.writeFileSync(outPath, Buffer.from(b64Data, 'base64'));
               }
@@ -1659,8 +1753,9 @@ app.post('/api/weeks/:key/status', (req, res) => {
               updated_at = CURRENT_TIMESTAMP
           `).run(key, receipt_photo, receipt_filename || null, auditText);
         } else {
-          // If explicitly null or empty, delete receipt record for this week
+          // If explicitly null or empty, delete receipt record AND physical disk file for this week
           db.prepare('DELETE FROM week_receipts WHERE week_key = ?').run(key);
+          deleteWeekReceiptFiles(key);
         }
       } catch (e) {
         console.warn('Error saving week receipt to db:', e.message);
@@ -1696,6 +1791,7 @@ app.post('/api/weeks/:key/reconcile', async (req, res) => {
           cable_type: o.cable_type,
           bore_type: o.bore_type,
           road_bore_ft: o.road_bore_ft || 0,
+          is_direct_bury: o.is_direct_bury ? 1 : 0,
           rate_calculated: o.rate_calculated,
           manual_adjustment: o.manual_adjustment,
           total_rate: Number(o.rate_calculated || 0)
@@ -1769,11 +1865,12 @@ app.post('/api/weeks/:key/receipt', (req, res) => {
   }
 });
 
-// Delete receipt and audit record for a week
+// Delete receipt and audit record for a week (DB + archivo físico en uploads/receipts/)
 app.delete('/api/weeks/:key/receipt', (req, res) => {
   try {
     const { key } = req.params;
     db.prepare('DELETE FROM week_receipts WHERE week_key = ?').run(key);
+    deleteWeekReceiptFiles(key);
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1897,12 +1994,49 @@ app.get('/api/monthly-summary', (req, res) => {
       }
     } catch (e) {}
 
+    // Incluir semanas que solo tienen comprobante en week_receipts (consistente con /api/weekly-summary)
+    for (const [wKey, rec] of Object.entries(receiptsMap)) {
+      if (!weeksMap[wKey] && rec.photo) {
+        const parts = wKey.split('_al_');
+        const startDate = parts[0] || wKey;
+        const endDate = parts[1] || wKey;
+        const sD = new Date(startDate + 'T12:00:00');
+        const eD = new Date(endDate + 'T12:00:00');
+        let auditData = null;
+        try { auditData = rec.audit ? (typeof rec.audit === 'string' ? JSON.parse(rec.audit) : rec.audit) : null; } catch (_) {}
+        const settlementEarnings = Number(auditData?.reported_total ?? auditData?.totalPay ?? auditData?.subtotal ?? 0);
+        const settlementJobs = Array.isArray(auditData?.items) ? auditData.items.length : 0;
+        weeksMap[wKey] = {
+          key: wKey,
+          displayLabel: `${sD.getMonth() + 1}/${sD.getDate()} al ${eD.getMonth() + 1}/${eD.getDate()}`,
+          year: eD.getFullYear() || new Date().getFullYear(),
+          startDate,
+          endDate,
+          totalJobs: settlementJobs,
+          completedCount: settlementJobs,
+          pendingJobsCount: 0,
+          cancelledCount: 0,
+          totalFootage: 0,
+          totalEarnings: settlementEarnings,
+          pendingEarnings: 0,
+          paidEarnings: settlementEarnings,
+          rg6Count: 0,
+          rg11Count: 0,
+          eponCount: 0,
+          boresCount: 0,
+          orders: []
+        };
+      }
+    }
+
     const allWeeks = Object.values(weeksMap).map(w => {
       const completedList = w.orders.filter(o => o.status === 'Completado');
       const activeList = w.orders.filter(o => o.status !== 'No Realizado' && o.status !== 'Cancelado');
       const payableList = completedList.length > 0 ? completedList : activeList;
-      const isPaid = payableList.length > 0 && payableList.every(o => o.payment_status === 'Cobrado');
       const rec = receiptsMap[w.key] || {};
+      const isPaid = (w.orders.length === 0 && Boolean(rec.photo))
+        ? true
+        : (payableList.length > 0 && payableList.every(o => o.payment_status === 'Cobrado'));
 
       let auditObj = null;
       try {
@@ -1911,18 +2045,23 @@ app.get('/api/monthly-summary', (req, res) => {
 
       const reportedPay = auditObj ? Number(auditObj.reported_total ?? auditObj.totalPay ?? 0) : 0;
       const auditedDiff = auditObj ? Number(auditObj.difference ?? 0) : 0;
-      let effectiveEarnings = w.totalEarnings;
-      let effectivePaid = w.paidEarnings;
+      let effectiveEarnings = Math.round(w.totalEarnings * 100) / 100;
+      let effectivePaid = Math.round(w.paidEarnings * 100) / 100;
+      let effectivePending = Math.round(w.pendingEarnings * 100) / 100;
 
       if (isPaid && reportedPay > 0) {
-        effectivePaid = reportedPay;
-        effectiveEarnings = Math.max(w.totalEarnings, reportedPay);
+        effectivePaid = Math.round(reportedPay * 100) / 100;
+        effectiveEarnings = Math.round(Math.max(w.totalEarnings, reportedPay) * 100) / 100;
+        if (w.totalEarnings > reportedPay + 0.01) {
+          effectivePending = Math.round((w.totalEarnings - reportedPay) * 100) / 100;
+        }
       }
 
       return {
         ...w,
         totalEarnings: effectiveEarnings,
         paidEarnings: effectivePaid,
+        pendingEarnings: effectivePending,
         settlementTotal: reportedPay > 0 ? reportedPay : null,
         settlementDifference: auditedDiff,
         isPaid,
@@ -2027,9 +2166,9 @@ app.get('/api/monthly-summary', (req, res) => {
         completedWeeksCount: monthWeeks.filter(w => w.isPaid).length,
         totalJobs: totalMonthCompletedJobs,
         totalFootage: Math.round(totalMonthFootage),
-        totalEarnings: totalMonthEarnings,
-        totalPaid: totalMonthPaid,
-        totalPending: totalMonthPending,
+        totalEarnings: Math.round(totalMonthEarnings * 100) / 100,
+        totalPaid: Math.round(totalMonthPaid * 100) / 100,
+        totalPending: Math.round(totalMonthPending * 100) / 100,
         totalExpenses: Math.round(totalExpenses * 100) / 100,
         totalBusinessExpenses: Math.round(totalBusinessExpenses * 100) / 100,
         totalPersonalExpenses: Math.round(totalPersonalExpenses * 100) / 100,
@@ -2078,25 +2217,26 @@ app.post('/api/expenses', uploadExpense.any(), async (req, res) => {
     ]);
     const resolvedType = expense_type || (PERSONAL_CATS.has(category) ? 'personal' : 'business');
 
-    const dateStr = expense_date || new Date().toISOString().split('T')[0];
+    const dateStr = expense_date || getLocalTodayStr();
     const parsedDate = parseDateParts(dateStr);
     const month_key = `${parsedDate.getFullYear()}-${String(parsedDate.getMonth() + 1).padStart(2, '0')}`;
 
     let receiptPath = null;
     const uploadedFiles = req.files || (req.file ? [req.file] : []);
     if (uploadedFiles.length > 0) {
-      // Backend auto-compression with sharp: guarantees every stored expense receipt stays crisp and lightweight (~150-250KB)
+      // Backend auto-compression with sharp: respeta rotación EXIF y usa buffer para evitar bloqueos de archivo en Windows
       for (const file of uploadedFiles) {
         const filePath = path.join(expensesDir, file.filename);
         try {
-          const meta = await sharp(filePath).metadata();
+          const inputBuf = fs.readFileSync(filePath);
+          const meta = await sharp(inputBuf).metadata();
           if ((meta.width && meta.width > 1280) || (meta.height && meta.height > 1280) || file.size > 300 * 1024) {
-            const tempPath = filePath + '.opt.jpg';
-            await sharp(filePath)
+            const outBuf = await sharp(inputBuf)
+              .rotate()
               .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
               .jpeg({ quality: 75, mozjpeg: true })
-              .toFile(tempPath);
-            fs.renameSync(tempPath, filePath);
+              .toBuffer();
+            fs.writeFileSync(filePath, outBuf);
           }
         } catch (sharpErr) {
           // Fallback silently if format isn't supported by sharp
@@ -2196,6 +2336,14 @@ app.post('/api/workdays/start', (req, res) => {
         start_latitude = COALESCE(excluded.start_latitude, daily_workdays.start_latitude),
         start_longitude = COALESCE(excluded.start_longitude, daily_workdays.start_longitude),
         start_address = COALESCE(excluded.start_address, daily_workdays.start_address),
+        end_time = NULL,
+        end_latitude = NULL,
+        end_longitude = NULL,
+        end_address = NULL,
+        drive_miles = 0,
+        return_miles = 0,
+        total_minutes = 0,
+        total_miles = COALESCE(daily_workdays.extra_miles, 0),
         status = 'in_progress',
         updated_at = CURRENT_TIMESTAMP
     `);
@@ -2288,7 +2436,14 @@ app.post('/api/workdays/adjust', (req, res) => {
         status = COALESCE(excluded.status, daily_workdays.status),
         updated_at = CURRENT_TIMESTAMP
     `);
-    stmt.run(date, start_time || null, end_time || null, Number(total_miles) || 0, Number(total_minutes) || 0, status || 'in_progress');
+    stmt.run(
+      date,
+      start_time !== undefined ? start_time : null,
+      end_time !== undefined ? end_time : null,
+      total_miles !== undefined && total_miles !== null ? Number(total_miles) : null,
+      total_minutes !== undefined && total_minutes !== null ? Number(total_minutes) : null,
+      status !== undefined ? status : null
+    );
 
     const updated = db.prepare('SELECT * FROM daily_workdays WHERE date = ?').get(date);
     res.json(updated);
@@ -2299,7 +2454,7 @@ app.post('/api/workdays/adjust', (req, res) => {
 
 app.post('/api/workdays/trip', (req, res) => {
   try {
-    const { date, destination, miles, trip_type, reason, minutes } = req.body || {};
+    const { id, date, destination, miles, trip_type, reason, minutes } = req.body || {};
     if (!date) return res.status(400).json({ error: 'La fecha es obligatoria' });
     const tripMiles = Number(miles) || 0;
     if (tripMiles <= 0) return res.status(400).json({ error: 'Las millas deben ser mayores a 0' });
@@ -2309,8 +2464,9 @@ app.post('/api/workdays/trip', (req, res) => {
     if (existing && existing.extra_trips) {
       try { trips = JSON.parse(existing.extra_trips); } catch (_) { trips = []; }
     }
+    const tripId = id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const newTrip = {
-      id: Date.now().toString(),
+      id: tripId,
       destination: destination || 'Viaje de logística / material',
       miles: tripMiles,
       trip_type: trip_type || 'round_trip',
@@ -2324,7 +2480,10 @@ app.post('/api/workdays/trip', (req, res) => {
     const newExtra = Number((prevExtra + tripMiles).toFixed(1));
     const driveMiles = Number(existing?.drive_miles) || 0;
     const returnMiles = Number(existing?.return_miles) || 0;
-    const totalMiles = Number((driveMiles + returnMiles + newExtra).toFixed(1));
+    const baseMiles = (driveMiles + returnMiles > 0)
+      ? (driveMiles + returnMiles)
+      : Math.max(0, (Number(existing?.total_miles) || 0) - prevExtra);
+    const totalMiles = Number((baseMiles + newExtra).toFixed(1));
 
     const stmt = db.prepare(`
       INSERT INTO daily_workdays (date, extra_miles, extra_trips, total_miles, status, updated_at)
@@ -2333,6 +2492,7 @@ app.post('/api/workdays/trip', (req, res) => {
         extra_miles = excluded.extra_miles,
         extra_trips = excluded.extra_trips,
         total_miles = ?,
+        status = CASE WHEN daily_workdays.status IS NULL OR daily_workdays.status = 'none' THEN 'in_progress' ELSE daily_workdays.status END,
         updated_at = CURRENT_TIMESTAMP
     `);
     stmt.run(date, newExtra, JSON.stringify(trips), totalMiles, totalMiles);
@@ -2359,6 +2519,7 @@ app.delete('/api/workdays/trip/:date/:tripId', (req, res) => {
     if (existing.extra_trips) {
       try { trips = JSON.parse(existing.extra_trips); } catch (_) { trips = []; }
     }
+    const prevExtra = Number(existing.extra_miles) || trips.reduce((sum, t) => sum + (Number(t.miles) || 0), 0);
 
     const filteredTrips = trips.filter((t, idx) => {
       if (String(tripId).startsWith('idx_')) {
@@ -2370,7 +2531,10 @@ app.delete('/api/workdays/trip/:date/:tripId', (req, res) => {
     const newExtra = Number(filteredTrips.reduce((sum, t) => sum + (Number(t.miles) || 0), 0).toFixed(1));
     const driveMiles = Number(existing.drive_miles) || 0;
     const returnMiles = Number(existing.return_miles) || 0;
-    const totalMiles = Number((driveMiles + returnMiles + newExtra).toFixed(1));
+    const baseMiles = (driveMiles + returnMiles > 0)
+      ? (driveMiles + returnMiles)
+      : Math.max(0, (Number(existing.total_miles) || 0) - prevExtra);
+    const totalMiles = Number((baseMiles + newExtra).toFixed(1));
     const nextStatus = (!existing.start_time && filteredTrips.length === 0) ? 'none' : existing.status;
 
     db.prepare(`
@@ -2536,25 +2700,25 @@ app.post('/api/backup/restore', (req, res) => {
         const stmtOrder = db.prepare(`
           INSERT INTO work_orders (
             id, work_date, tech_id, job_id, address, is_priority, city, zip_code, phone,
-            call_first, drop_footage, cable_type, bore_type, road_bore_ft, is_temp, obstacles,
+            call_first, drop_footage, cable_type, bore_type, road_bore_ft, is_direct_bury, is_temp, obstacles,
             premise_access, neighbor_notice, raw_notes, rate_calculated, status,
             payment_status, created_at, updated_at, cancel_reason, manual_adjustment,
             adjustment_reason, whatsapp_shared, whatsapp_shared_at, latitude, longitude,
-            route_order
+            route_order, visited_site, completed_at
           ) VALUES (
             ?, ?, ?, ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
-            ?
+            ?, ?, ?
           )
         `);
 
         for (const o of ordersList) {
           stmtOrder.run(
             o.id || null,
-            o.work_date || new Date().toISOString().split('T')[0],
+            o.work_date || getLocalTodayStr(),
             o.tech_id || 'Javier (P0G1)',
             o.job_id || String(Date.now() + Math.floor(Math.random() * 1000)),
             o.address || '',
@@ -2567,6 +2731,7 @@ app.post('/api/backup/restore', (req, res) => {
             o.cable_type || 'RG-6',
             o.bore_type || 'N',
             parseFloat(o.road_bore_ft) || 0,
+            o.is_direct_bury ? 1 : 0,
             o.is_temp ? 1 : 0,
             o.obstacles || 'N',
             o.premise_access || 'N',
@@ -2584,7 +2749,9 @@ app.post('/api/backup/restore', (req, res) => {
             o.whatsapp_shared_at || null,
             o.latitude ? parseFloat(o.latitude) : null,
             o.longitude ? parseFloat(o.longitude) : null,
-            parseInt(o.route_order, 10) || 0
+            parseInt(o.route_order, 10) || 0,
+            o.visited_site === null || o.visited_site === undefined ? null : (Number(o.visited_site) ? 1 : 0),
+            o.completed_at || null
           );
         }
 
@@ -2609,18 +2776,25 @@ app.post('/api/backup/restore', (req, res) => {
 
       // 3. Monthly Expenses
       if (Array.isArray(data.expenses)) {
+        const RESTORE_PERSONAL_CATS = new Set([
+          'Pago de Renta', 'Renta', 'Comida / Súper', 'Comida', 'Alimentación',
+          'Auto Personal', 'Teléfono', 'Teléfono / Internet', 'Telefonía',
+          'Salud y Médicos', 'Salud & Médicos', 'Otros Personal'
+        ]);
         db.prepare('DELETE FROM monthly_expenses').run();
         const stmtExpense = db.prepare(`
           INSERT INTO monthly_expenses (id, month_key, expense_date, category, expense_type, description, amount, receipt_photo, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         for (const e of data.expenses) {
+          const cat = e.category || 'Combustible';
+          const resolvedType = (e.expense_type === 'personal' || RESTORE_PERSONAL_CATS.has(cat)) ? 'personal' : (e.expense_type || 'business');
           stmtExpense.run(
             e.id || null,
-            e.month_key || (e.expense_date ? e.expense_date.slice(0, 7) : new Date().toISOString().slice(0, 7)),
-            e.expense_date || new Date().toISOString().split('T')[0],
-            e.category || 'Combustible',
-            e.expense_type || 'business',
+            e.month_key || (e.expense_date ? e.expense_date.slice(0, 7) : getLocalTodayStr().slice(0, 7)),
+            e.expense_date || getLocalTodayStr(),
+            cat,
+            resolvedType,
             e.description || '',
             parseFloat(e.amount) || 0,
             e.receipt_photo || null,
@@ -2731,6 +2905,8 @@ app.post('/api/backup/clear', (req, res) => {
       try { db.prepare('DELETE FROM daily_workdays').run(); } catch (e) {}
     });
     clearTransaction();
+    // Eliminar también archivos físicos de fotos, tickets, hojas y recibos para no dejar huérfanos en disco
+    purgeUploadsDirectory(uploadsDir);
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -2756,7 +2932,7 @@ app.post('/api/dispatch-sheets/scan', (req, res, next) => {
     // Always use original mainFile for pristine Sharp Libvips OCR processing
     const ocrPath = mainFile.path;
 
-    const sheetDate = req.body.sheetDate || req.body.sheet_date || new Date().toISOString().split('T')[0];
+    const sheetDate = req.body.sheetDate || req.body.sheet_date || getLocalTodayStr();
     const techId = req.body.techId || req.body.tech_id || 'Javier (P0G1)';
 
     // Run smart preprocessed OCR
@@ -2827,24 +3003,29 @@ app.get('/api/dispatch-sheets', (req, res) => {
   }
 });
 
-// 14. Delete dispatch sheet
+// 14. Delete dispatch sheet (restringido a coincidencias exactas dentro de uploads/sheets/)
 app.delete('/api/dispatch-sheets/:id', (req, res) => {
   try {
-    const idOrFilename = req.params.id;
+    const idOrFilename = String(req.params.id || '').trim();
     let sheet = null;
-    if (!isNaN(Number(idOrFilename))) {
-      sheet = db.prepare('SELECT * FROM dispatch_sheets WHERE id = ?').get(idOrFilename);
+    if (/^\d+$/.test(idOrFilename)) {
+      sheet = db.prepare('SELECT * FROM dispatch_sheets WHERE id = ?').get(Number(idOrFilename));
     }
     if (!sheet) {
-      sheet = db.prepare('SELECT * FROM dispatch_sheets WHERE filename LIKE ? OR original_name LIKE ?').get(`%${idOrFilename}%`, `%${idOrFilename}%`);
+      const safeName = path.basename(idOrFilename);
+      sheet = db
+        .prepare('SELECT * FROM dispatch_sheets WHERE filename = ? OR filename = ? OR original_name = ?')
+        .get(safeName, `sheets/${safeName}`, safeName);
     }
 
     if (sheet) {
-      safeUnlinkInUploads(sheet.filename);
+      if (sheet.filename) safeUnlinkInUploads(path.join('sheets', path.basename(sheet.filename)));
       db.prepare('DELETE FROM dispatch_sheets WHERE id = ?').run(sheet.id);
     } else {
-      safeUnlinkInUploads(idOrFilename);
-      safeUnlinkInUploads(path.join('sheets', idOrFilename));
+      const safeName = path.basename(idOrFilename);
+      if (safeName && safeName !== '.' && safeName !== '..') {
+        safeUnlinkInUploads(path.join('sheets', safeName));
+      }
     }
 
     res.json({ success: true });

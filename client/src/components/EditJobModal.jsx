@@ -7,6 +7,7 @@ import {
 import { cleanPhoneNumber } from '../utils/smsUtils';
 import { geocodeAddressWithMapbox, searchAddressSuggestions } from '../utils/mapboxGeocode';
 import { calcOrderRate, normalizeRateCard, DEFAULT_RATE_CARD } from '../utils/rateUtils';
+import { formatAdjustmentReason } from '../utils/adjustmentUtils';
 import CompactSelect from './CompactSelect';
 
 const CABLE_TYPE_OPTIONS = [
@@ -95,6 +96,14 @@ const REMARK_CHIPS = [
     activeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 shadow-xs'
   },
   {
+    id: 'direct_bury',
+    label: 'Direct Bury (873)',
+    icon: '⛏️',
+    isActive: (fd) => Boolean(fd.is_direct_bury),
+    toggle: (fd) => ({ ...fd, is_direct_bury: !fd.is_direct_bury }),
+    activeClass: 'bg-teal-500/20 text-teal-300 border-teal-500/50 shadow-xs'
+  },
+  {
     id: 'temp_cable',
     label: 'Cable Temp',
     icon: '⚡',
@@ -151,6 +160,7 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
     cable_type: 'RG-6',
     bore_type: 'N',
     road_bore_ft: '',
+    is_direct_bury: false,
     is_temp: false,
     premise_access: 'N',
     obstacles: 'N',
@@ -218,6 +228,7 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
         cable_type: order.cable_type || 'RG-6',
         bore_type: order.bore_type || 'N',
         road_bore_ft: order.road_bore_ft !== undefined && order.road_bore_ft !== null ? String(order.road_bore_ft) : '',
+        is_direct_bury: Boolean(order.is_direct_bury),
         is_temp: Boolean(order.is_temp),
         premise_access: order.premise_access || 'N',
         obstacles: order.obstacles || 'N',
@@ -225,14 +236,14 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
         status: order.status || 'Pendiente',
         cancel_reason: order.cancel_reason || '',
         raw_notes: order.raw_notes || '',
-        latitude: order.latitude || null,
-        longitude: order.longitude || null
+        latitude: order.is_approx_geo ? null : (order.latitude || null),
+        longitude: order.is_approx_geo ? null : (order.longitude || null)
       });
       setShowBreakdown(false);
 
       setAdjustType(type);
       setAdjustVal(val);
-      setAdjustmentReason(order.adjustment_reason || '');
+      setAdjustmentReason(formatAdjustmentReason(order.adjustment_reason) || '');
       setError(null);
       setSaving(false);
       setSuggestions([]);
@@ -265,9 +276,16 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
     }
   }, [order, isOpen]);
 
-  // Debounced search for address suggestions
+  // Limpiar timer de búsqueda al desmontar
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    };
+  }, []);
+
+  // Debounced search for address suggestions (limpia coordenadas previas si el usuario cambia la dirección manualmente)
   const handleAddressChange = (val) => {
-    setFormData(prev => ({ ...prev, address: val }));
+    setFormData(prev => ({ ...prev, address: val, latitude: null, longitude: null }));
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
 
     if (!val || val.trim().length < 3) {
@@ -329,11 +347,13 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
             setPhotos(fresh.photos.filter(p => !deletedPhotoIds.includes(p.id) && !deletedPhotoIds.includes(String(p.id))));
           }
         }
+        if (onJobUpdated) onJobUpdated();
       }
     } catch (err) {
       console.error('Error subiendo fotos:', err);
     } finally {
       setLoadingPhotos(false);
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -369,10 +389,11 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
     drop_footage: numFootage,
     bore_type: formData.bore_type,
     cable_type: formData.cable_type,
-    road_bore_ft: isRoadBore ? numRoadBoreFt : 0
+    road_bore_ft: isRoadBore ? numRoadBoreFt : 0,
+    is_direct_bury: Boolean(formData.is_direct_bury)
   }, rateCard);
 
-  const footageBonus = Math.max(0, rateResult.baseAmount - (rateCard?.B003?.price || 100));
+  const footageBonus = Math.max(0, Number(rateResult.footageExtra) || 0);
   const dwItem = rateResult.matchedCodes?.find(c => c.code === 'D20');
   const boreBonus = dwItem ? dwItem.price : 0;
   const rdItem = rateResult.matchedCodes?.find(c => c.code === 'B002');
@@ -404,11 +425,11 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
       let lat = formData.latitude;
       let lng = formData.longitude;
 
-      // Geocodificar dirección si cambió respecto a la original o si faltan coordenadas
-      if (cleanAddress !== order.address || !lat || !lng) {
+      // Geocodificar solo si faltan coordenadas (editar dirección/ciudad/ZIP ya limpia lat/lng; si eligió sugerencia exacta de autocompletado, se conserva sin re-consultar Mapbox)
+      if (!lat || !lng) {
         try {
           const geo = await geocodeAddressWithMapbox(cleanAddress, formData.city, formData.zip_code);
-          if (geo && geo.latitude && geo.longitude) {
+          if (geo && geo.latitude && geo.longitude && !geo.isApproximate) {
             lat = geo.latitude;
             lng = geo.longitude;
           }
@@ -416,6 +437,17 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
           console.warn('Aviso de geocodificación:', geoErr.message);
         }
       }
+
+      // Preservar el JSON multi-ítem original si el usuario no modificó el monto ni el texto formateado del ajuste
+      const origFormattedReason = formatAdjustmentReason(order.adjustment_reason) || '';
+      const trimmedReason = (adjustmentReason || '').trim();
+      const origNetAdj = Number(order.manual_adjustment) || 0;
+      const preservedAdjustmentReason = adjustType === 'none'
+        // Ajustes que suman $0 neto (ej. +$30 / -$30): conservar el historial de ítems en vez de borrarlo
+        ? (origNetAdj === 0 && finalAdj === 0 ? (order.adjustment_reason || '') : '')
+        : (finalAdj === origNetAdj && trimmedReason === origFormattedReason && order.adjustment_reason)
+          ? order.adjustment_reason
+          : trimmedReason;
 
       const payload = {
         ...order,
@@ -427,13 +459,16 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
         phone: cleanPhoneNumber(formData.phone),
         drop_footage: numFootage,
         road_bore_ft: isRoadBore ? numRoadBoreFt : 0,
+        is_direct_bury: formData.is_direct_bury ? 1 : 0,
+        is_temp: formData.is_temp ? 1 : 0,
         rate_calculated: currentTotal,
         manual_adjustment: finalAdj,
-        adjustment_reason: adjustType === 'none' ? '' : (adjustmentReason || '').trim(),
+        adjustment_reason: preservedAdjustmentReason,
         call_first: formData.call_first ? 1 : 0,
         is_priority: formData.is_priority ? 1 : 0,
         latitude: lat,
-        longitude: lng
+        longitude: lng,
+        is_approx_geo: undefined
       };
 
       const res = await fetch(`/api/orders/${order.id}`, {
@@ -753,7 +788,7 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
                 type="text"
                 placeholder="Ciudad (ej. Goshen)"
                 value={formData.city}
-                onChange={(e) => setFormData({ ...formData, city: e.target.value.toUpperCase() })}
+                onChange={(e) => setFormData({ ...formData, city: e.target.value.toUpperCase(), latitude: null, longitude: null })}
                 className="w-full h-8.5 bg-[#16202c] border border-white/10 rounded-xl px-2.5 text-white uppercase font-bold focus:outline-none focus:border-cyan-400 text-xs shadow-xs"
               />
             </div>
@@ -766,7 +801,7 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
                 type="text"
                 placeholder="ej. 46526"
                 value={formData.zip_code}
-                onChange={(e) => setFormData({ ...formData, zip_code: e.target.value })}
+                onChange={(e) => setFormData({ ...formData, zip_code: e.target.value, latitude: null, longitude: null })}
                 className="w-full h-8.5 bg-[#16202c] border border-white/10 rounded-xl px-2.5 text-slate-200 font-mono text-xs focus:outline-none focus:border-cyan-400 shadow-xs"
               />
             </div>

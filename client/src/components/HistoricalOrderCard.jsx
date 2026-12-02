@@ -4,7 +4,7 @@ import {
 } from 'lucide-react';
 import { getOrderRemark, getOrderFieldBadges, getBoreInfo, formatCableType } from '../utils/remarkUtils';
 import { formatAdjustmentReason } from '../utils/adjustmentUtils';
-import { calcOrderRate, normalizeRateCard, DEFAULT_RATE_CARD } from '../utils/rateUtils';
+import { calcOrderRate, getCachedRateCard } from '../utils/rateUtils';
 
 export default function HistoricalOrderCard({
   order,
@@ -144,11 +144,7 @@ export default function HistoricalOrderCard({
 
         {/* 3. Perforación / Bore & Metraje Largo (>300 ft) según Tarifario Oficial */}
         {(() => {
-          let card = DEFAULT_RATE_CARD;
-          try {
-            const cached = JSON.parse(localStorage.getItem('xfinity_cached_settings') || '{}');
-            if (cached.rate_card) card = normalizeRateCard(cached.rate_card);
-          } catch (_) {}
+          const card = getCachedRateCard();
           const rateRes = calcOrderRate(order, card);
           const dwCode = rateRes.matchedCodes.find(c => c.code === 'D20');
           const rdCode = rateRes.matchedCodes.find(c => c.code === 'B002');

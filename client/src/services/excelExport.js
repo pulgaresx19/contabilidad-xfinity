@@ -50,7 +50,7 @@ export async function exportOrdersToExcel(filename = null) {
     return {
       'Job ID': o.job_id,
       'Fecha': o.work_date,
-      'Técnico': o.tech_id || settings.tech_default || 'Javier (P0G1)',
+      'Técnico': o.tech_id || settings.tech_default || 'Técnico Xfinity',
       'Prioritario': o.is_priority ? 'SÍ' : 'NO',
       'Dirección': o.address,
       'Ciudad': o.city || '',
@@ -59,6 +59,7 @@ export async function exportOrdersToExcel(filename = null) {
       'Call First': o.call_first ? 'SÍ' : 'NO',
       'Metraje (ft)': Number(o.drop_footage) || 0,
       'Tipo de Cable': formatCableType(o.cable_type),
+      'Direct Bury (873)': o.is_direct_bury ? 'SÍ' : 'NO',
       'Perforación (Bore)': getBoreInfo(o.bore_type)?.label || (o.bore_type && o.bore_type !== 'N' ? o.bore_type : 'Sin cruce'),
       'Road Bore (ft)': Number(o.road_bore_ft) || 0,
       'Línea Temporal (Temp)': o.is_temp ? 'SÍ' : 'NO',
@@ -70,6 +71,9 @@ export async function exportOrdersToExcel(filename = null) {
       'Motivo Ajuste': formatAdjustmentReason(o.adjustment_reason) || '',
       'Estado del Trabajo': o.status || 'Pendiente',
       'Motivo Cancelación': o.cancel_reason || '',
+      'Llegó al Lugar (Millas)': (o.status === 'No Realizado' || o.status === 'Cancelado')
+        ? (o.visited_site === 0 || o.visited_site === '0' ? 'NO' : (o.visited_site === null || o.visited_site === undefined ? 'Sin respuesta' : 'SÍ'))
+        : '',
       'Estado de Cobro': o.payment_status || 'Pendiente',
       'Reportado WhatsApp': o.whatsapp_shared ? 'SÍ' : 'NO',
       'Notas / Despacho': o.raw_notes || ''
@@ -104,7 +108,12 @@ export async function exportOrdersToExcel(filename = null) {
   const expenseRows = (expenses || []).map((e) => {
     const isPers = isPersonalExpense(e);
     const catLower = String(e.category || '').toLowerCase();
-    const isVeh = !isPers && (catLower.includes('combustible') || catLower.includes('vehículo') || catLower.includes('vehiculo') || catLower.includes('taller'));
+    const isVeh = !isPers && (
+      catLower.includes('combustible') || catLower.includes('gasolina') || catLower.includes('fuel') ||
+      catLower.includes('diésel') || catLower.includes('diesel') || catLower.includes('vehículo') ||
+      catLower.includes('vehiculo') || catLower.includes('taller') || catLower.includes('mantenimiento') ||
+      catLower.includes('mecánico') || catLower.includes('mecanico') || catLower.includes('llanta')
+    );
     return {
       'Fecha Gasto': e.expense_date || '',
       'Mes Contable': e.month_key || (e.expense_date ? e.expense_date.slice(0, 7) : ''),
@@ -117,34 +126,38 @@ export async function exportOrdersToExcel(filename = null) {
   });
 
   // 3b. Prepare Mileage Log Sheet Data (Bitácora de Millas)
-  const validWorkdays = (workdays || []).filter((w) => Number(w.total_miles) > 0 || Number(w.extra_miles) > 0 || w.start_time);
-  const totalMilesAll = validWorkdays.reduce((sum, w) => sum + (Number(w.total_miles) || 0), 0);
-  const mileageRows = validWorkdays.map((w) => {
+  const normalizedWorkdays = (workdays || []).map((w) => {
+    const driveM = Number(w.drive_miles) || 0;
+    const returnM = Number(w.return_miles) || 0;
     const extraM = Number(w.extra_miles) || 0;
-    const totalM = Number(w.total_miles) || 0;
+    const rawTotal = Number(w.total_miles) || 0;
+    const totalM = Number((rawTotal > 0 ? Math.max(rawTotal, extraM) : (driveM + returnM + extraM)).toFixed(1));
     const routeM = Number(Math.max(0, totalM - extraM).toFixed(1));
-    return {
-      'Fecha': w.date || '',
-      'Hora Inicio': w.start_time || '-',
-      'Hora Fin': w.end_time || '-',
-      'Millas Ruta / Regreso': routeM,
-      'Millas Logística Extra': extraM,
-      'Total Millas Día': totalM,
-      'Estado': w.status === 'completed' ? 'Completada' : 'En curso'
-    };
-  });
+    return { ...w, extraM, routeM, totalM };
+  }).filter((w) => w.totalM > 0 || w.extraM > 0);
+  const totalMilesAll = normalizedWorkdays.reduce((sum, w) => sum + w.totalM, 0);
+  const mileageRows = normalizedWorkdays.map((w) => ({
+    'Fecha': w.date || '',
+    'Hora Inicio': w.start_time || '-',
+    'Hora Fin': w.end_time || '-',
+    'Millas Ruta / Regreso': w.routeM,
+    'Millas Logística Extra': w.extraM,
+    'Total Millas Día': w.totalM,
+    'Estado': w.status === 'completed' ? 'Completada' : (w.start_time ? 'En curso' : 'Solo logística')
+  }));
 
   // 4. Prepare Summary Sheet Data
   const kpis = summary?.summary || {};
   const rateCard = normalizeRateCard(settings?.rate_card);
   const totalPaid = Number(kpis.totalPaid) || 0;
-  const netAfterExpenses = totalPaid - totalExpensesAll;
-  const safeBasePrice = Number(rateCard?.B003?.price) || Number(settings.base_rate) || 100;
-  const safeDwBonus = Number(rateCard?.D20?.price) || Number(settings.bore_dw_bonus) || 30;
-  const safeRoadPrice = Number(rateCard?.B002?.price) || 2.5;
+  const netBusinessProfit = totalPaid - totalBusinessExpenses;
+  const netAfterAllExpenses = totalPaid - totalExpensesAll;
+  const safeBasePrice = Number(rateCard?.B003?.price ?? settings.base_rate ?? 100);
+  const safeDwBonus = Number(rateCard?.D20?.price ?? settings.bore_dw_bonus ?? 30);
+  const safeRoadPrice = Number(rateCard?.B002?.price ?? 2.5);
 
   const summaryRows = [
-    { 'Métrica Contable': 'Técnico Responsable', 'Valor': settings.tech_default || 'Javier (P0G1)' },
+    { 'Métrica Contable': 'Técnico Responsable', 'Valor': settings.tech_default || 'Técnico Xfinity' },
     { 'Métrica Contable': 'Fecha de Exportación', 'Valor': new Date().toLocaleDateString() },
     { 'Métrica Contable': 'Tarifa Base Conduit (B003)', 'Valor': `$${safeBasePrice.toFixed(2)}` },
     { 'Métrica Contable': 'Bono Driveway Bore (D20)', 'Valor': `+$${safeDwBonus.toFixed(2)}` },
@@ -157,37 +170,45 @@ export async function exportOrdersToExcel(filename = null) {
     { 'Métrica Contable': 'Total Cobrado ($)', 'Valor': `$${totalPaid.toFixed(2)}` },
     { 'Métrica Contable': 'Total Pendiente por Cobrar ($)', 'Valor': `$${(Number(kpis.totalPending) || 0).toFixed(2)}` },
     { 'Métrica Contable': 'Gastos de Negocio ($)', 'Valor': `-$${totalBusinessExpenses.toFixed(2)}` },
+    { 'Métrica Contable': 'Ganancia Neta Negocio (Cobrado - Negocio)', 'Valor': `$${netBusinessProfit.toFixed(2)}` },
     { 'Métrica Contable': 'Gastos Personales ($)', 'Valor': `-$${totalPersonalExpenses.toFixed(2)}` },
     { 'Métrica Contable': 'Total Millas Reportadas (mi)', 'Valor': `${totalMilesAll.toFixed(1)} mi` },
-    { 'Métrica Contable': 'Ganancia Neta Real (Cobrado - Gastos)', 'Valor': `$${netAfterExpenses.toFixed(2)}` }
+    { 'Métrica Contable': 'Saldo Final (Cobrado - Todos los Gastos)', 'Valor': `$${netAfterAllExpenses.toFixed(2)}` }
   ];
 
   // 5. Create Workbook
   const wb = XLSX.utils.book_new();
 
-  // Create Works Sheet
+  // Create Works Sheet (26 columnas exactas alineadas con rows)
   const wsOrders = XLSX.utils.json_to_sheet(rows);
   wsOrders['!cols'] = [
-    { wch: 10 }, // Job ID
+    { wch: 11 }, // Job ID
     { wch: 12 }, // Fecha
     { wch: 16 }, // Técnico
+    { wch: 11 }, // Prioritario
     { wch: 28 }, // Dirección
     { wch: 14 }, // Ciudad
-    { wch: 12 }, // Código Postal
+    { wch: 13 }, // Código Postal
     { wch: 14 }, // Teléfono
-    { wch: 12 }, // Metraje
-    { wch: 12 }, // Tipo Cable
-    { wch: 16 }, // Bore
-    { wch: 10 }, // Temp
+    { wch: 10 }, // Call First
+    { wch: 12 }, // Metraje (ft)
+    { wch: 13 }, // Tipo de Cable
+    { wch: 15 }, // Direct Bury (873)
+    { wch: 18 }, // Perforación (Bore)
+    { wch: 14 }, // Road Bore (ft)
+    { wch: 14 }, // Línea Temporal
+    { wch: 14 }, // Acceso Predio
     { wch: 14 }, // Obstáculos
-    { wch: 16 }, // Tarifa
-    { wch: 16 }, // Ajuste
+    { wch: 13 }, // Aviso Vecino
+    { wch: 16 }, // Tarifa Calculada
+    { wch: 16 }, // Ajuste Supervisor
     { wch: 26 }, // Motivo Ajuste
     { wch: 16 }, // Estado Trabajo
     { wch: 22 }, // Motivo Cancelación
+    { wch: 20 }, // Llegó al Lugar (Millas)
     { wch: 16 }, // Estado Cobro
     { wch: 16 }, // Reportado WhatsApp
-    { wch: 30 }  // Notas
+    { wch: 30 }  // Notas / Despacho
   ];
 
   const wsSummary = XLSX.utils.json_to_sheet(summaryRows);

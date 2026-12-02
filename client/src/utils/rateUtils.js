@@ -92,6 +92,36 @@ export function normalizeRateCard(input) {
   return DEFAULT_RATE_CARD;
 }
 
+let _cachedSettingsRaw = null;
+let _cachedRateCardObj = DEFAULT_RATE_CARD;
+
+/**
+ * Devuelve el rateCard activo en memoria evitando parsear localStorage en cada tarjeta renderizada.
+ */
+export function getCachedRateCard() {
+  try {
+    if (typeof localStorage === 'undefined') return DEFAULT_RATE_CARD;
+    const raw = localStorage.getItem('xfinity_cached_settings');
+    if (raw === _cachedSettingsRaw) return _cachedRateCardObj;
+    _cachedSettingsRaw = raw;
+    if (!raw) {
+      _cachedRateCardObj = DEFAULT_RATE_CARD;
+      return _cachedRateCardObj;
+    }
+    const parsed = JSON.parse(raw);
+    _cachedRateCardObj = parsed?.rate_card ? normalizeRateCard(parsed.rate_card) : DEFAULT_RATE_CARD;
+    return _cachedRateCardObj;
+  } catch (_) {
+    return DEFAULT_RATE_CARD;
+  }
+}
+
+function parsePriceOrDefault(val, fallback) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = parseFloat(val);
+  return isNaN(n) ? fallback : n;
+}
+
 /**
  * Calcula de manera 100% determinista la tarifa de una orden según el tarifario vigente.
  * Desglosa siempre primero el trabajo base (B003 o 873) y a continuación cada código adicional
@@ -100,15 +130,15 @@ export function normalizeRateCard(input) {
  */
 export function calcOrderRate(order = {}, rateCard = DEFAULT_RATE_CARD) {
   const card = normalizeRateCard(rateCard);
-  const footage = parseFloat(order.drop_footage ?? order.footage ?? 0) || 0;
+  const footage = Math.max(0, parseFloat(order.drop_footage ?? order.footage ?? 0) || 0);
   const bore = String(order.bore_type ?? order.bore ?? '').toUpperCase();
   const isDirectBury = Boolean(order.is_direct_bury || order.isDirectBury);
   const matchedCodes = [];
-  const basePrice = parseFloat(card.B003?.price) || 100.00;
+  const basePrice = parsePriceOrDefault(card.B003?.price, 100.00);
   let footageExtra = 0;
 
   if (isDirectBury) {
-    const directPrice = parseFloat(card['873']?.price) || 45.00;
+    const directPrice = parsePriceOrDefault(card['873']?.price, 45.00);
     matchedCodes.push({
       code: '873',
       price: directPrice,
@@ -136,19 +166,20 @@ export function calcOrderRate(order = {}, rateCard = DEFAULT_RATE_CARD) {
       }
 
       if (!matchedTier) {
-        if (footage > 1200) {
-          const lastTier = tiers[tiers.length - 1];
-          const extraHundreds = Math.ceil((footage - 1200) / 100);
-          const fullTierPrice = (parseFloat(lastTier?.price) || 400.00) + extraHundreds * 30;
+        const lastTier = tiers[tiers.length - 1];
+        const lastMaxFt = Number(lastTier?.maxFt) || 1200;
+        if (footage > lastMaxFt) {
+          const extraHundreds = Math.ceil((footage - lastMaxFt) / 100);
+          const fullTierPrice = parsePriceOrDefault(lastTier?.price, 400.00) + extraHundreds * 30;
           footageExtra = Math.max(0, fullTierPrice - basePrice);
           matchedCodes.push({
             code: lastTier?.code || 'B003.9',
             price: footageExtra,
-            label: `Metraje Extra (>${lastTier?.maxFt || 1200}')`
+            label: `Metraje Extra (>${lastMaxFt}')`
           });
         }
       } else if (matchedTier.code !== 'B003') {
-        const fullTierPrice = parseFloat(matchedTier.price) || basePrice;
+        const fullTierPrice = parsePriceOrDefault(matchedTier.price, basePrice);
         footageExtra = Math.max(0, fullTierPrice - basePrice);
         matchedCodes.push({
           code: matchedTier.code,
@@ -159,23 +190,25 @@ export function calcOrderRate(order = {}, rateCard = DEFAULT_RATE_CARD) {
     }
   }
 
-  // Extra Driveway Bore (D20)
-  if (/DW/i.test(bore)) {
+  // Extra Driveway Bore (D20) — respetar DW:0 sin cobrar bono erróneo
+  if (/\bDW\b|DW[:\s]*\d+/i.test(bore)) {
     const dwMatch = bore.match(/DW[:\s]*(\d+)/i);
     const dwQty = dwMatch ? parseInt(dwMatch[1], 10) : 1;
-    const dwUnitPrice = parseFloat(card.D20?.price) || 30.00;
-    const dwPrice = dwUnitPrice * (dwQty > 0 ? dwQty : 1);
-    matchedCodes.push({
-      code: 'D20',
-      price: dwPrice,
-      label: dwQty > 1 ? `Extra Driveways x${dwQty} (Cruces de entrada vehicular)` : 'Extra Driveways (Cruce de entrada vehicular)'
-    });
+    if (dwQty > 0) {
+      const dwUnitPrice = parsePriceOrDefault(card.D20?.price, 30.00);
+      const dwPrice = dwUnitPrice * dwQty;
+      matchedCodes.push({
+        code: 'D20',
+        price: dwPrice,
+        label: dwQty > 1 ? `Extra Driveways x${dwQty} (Cruces de entrada vehicular)` : 'Extra Driveways (Cruce de entrada vehicular)'
+      });
+    }
   }
 
   // Road Bore (B002) - Si se especifica metraje de perforación bajo calle
-  const rdFt = parseFloat(order.road_bore_ft) || 0;
+  const rdFt = Math.max(0, parseFloat(order.road_bore_ft) || 0);
   if (rdFt > 0) {
-    const rdUnitPrice = parseFloat(card.B002?.price) || 2.50;
+    const rdUnitPrice = parsePriceOrDefault(card.B002?.price, 2.50);
     const rdTotal = rdFt * rdUnitPrice;
     matchedCodes.push({
       code: 'B002',
@@ -189,7 +222,7 @@ export function calcOrderRate(order = {}, rateCard = DEFAULT_RATE_CARD) {
 
   return {
     total: parseFloat(total.toFixed(2)),
-    baseAmount: isDirectBury ? (parseFloat(card['873']?.price) || 45) : parseFloat((basePrice + footageExtra).toFixed(2)),
+    baseAmount: isDirectBury ? parsePriceOrDefault(card['873']?.price, 45) : parseFloat((basePrice + footageExtra).toFixed(2)),
     footageExtra: parseFloat(footageExtra.toFixed(2)),
     matchedCodes,
     breakdown

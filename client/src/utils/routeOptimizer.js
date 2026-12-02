@@ -49,7 +49,7 @@ export function calculateTotalTripMiles(ordersList, startPoint, routeCache = nul
 export function optimizeStopsSequence(ordersList, startPoint, mode = 'nearest', routeCache = null) {
   if (!ordersList || ordersList.length <= 1) return ordersList;
 
-  const isDone = (o) => o.status === 'Completado' || o.status === 'No Realizado';
+  const isDone = (o) => o.status === 'Completado' || o.status === 'No Realizado' || o.status === 'Cancelado';
   const doneOrders = ordersList.filter(isDone);
   const pendingOrders = ordersList.filter(o => !isDone(o));
 
