@@ -146,8 +146,29 @@ function encodeOrderDestination(order) {
   return encodeURIComponent(fullAddr || order.address || '');
 }
 
-function resolveNavTarget(order) {
+function resolveNavTarget(order, app = 'google') {
+  const hasAddress = Boolean(order && String(order.address || '').trim());
   const coords = getOrderExactCoords(order);
+
+  // Google Maps muestra la dirección física en pantalla cuando recibe texto (y usa su propio geocodificador);
+  // Apple Maps y Waze aprovechan mejor las coordenadas exactas cuando existen.
+  if (app === 'google') {
+    if (hasAddress) {
+      return {
+        isCoords: false,
+        param: encodeOrderDestination(order)
+      };
+    }
+    if (coords) {
+      return {
+        isCoords: true,
+        lat: coords.lat,
+        lng: coords.lng,
+        param: `${coords.lat},${coords.lng}`
+      };
+    }
+  }
+
   if (coords) {
     return {
       isCoords: true,
@@ -164,12 +185,12 @@ function resolveNavTarget(order) {
 
 /**
  * Builds an external Turn-by-Turn GPS navigation URL (Google Maps, Apple Maps, or Waze)
- * prioritizing exact coordinates when available and never forcing a wrong city/state.
+ * using clean street address for Google Maps and exact coordinates when available for Apple/Waze.
  */
 export function buildNavigationUrl(order, appType = null) {
   if (!order) return '#';
   const app = VALID_NAV_APPS.includes(appType) ? appType : getPreferredNavApp();
-  const target = resolveNavTarget(order);
+  const target = resolveNavTarget(order, app);
 
   if (app === 'waze') {
     return target.isCoords
@@ -201,7 +222,7 @@ export function openNavigationUrl(order, appType = null) {
   );
 
   if (isIOS && isStandalone) {
-    const target = resolveNavTarget(order);
+    const target = resolveNavTarget(order, app);
     if (app === 'waze') {
       window.location.href = target.isCoords
         ? `waze://?ll=${target.param}&navigate=yes`
