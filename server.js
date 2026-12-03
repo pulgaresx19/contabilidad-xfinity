@@ -97,28 +97,35 @@ async function geocodeAddress(address, city = '', zipCode = '') {
   const cleanCity = (city || '').trim();
   const cleanZip = (zipCode || '').trim();
 
-  // Detect state from address or city (Skokie -> IL, Elkhart/Goshen/Merrillville/Valparaiso -> IN)
-  let state = 'IN';
-  if (/^6[012]\d{3}/.test(cleanZip) || /\b(IL|ILLINOIS|SKOKIE|CHICAGO|EVANSTON|NILES|LINCOLNWOOD)\b/i.test(`${cleanAddr} ${cleanCity}`)) {
+  // Detect state from ZIP, explicit 2-letter US state, or known city; never invent a state/city
+  let state = '';
+  const combinedLoc = `${cleanAddr} ${cleanCity}`;
+  const explicitStateMatch = combinedLoc.match(/(?:,\s*|\s)([A-Z]{2})(?:\s+\d{5}(?:-\d{4})?)?(?:\s*,|\s*$)/);
+  if (/^6[012]\d{3}/.test(cleanZip) || /\b(IL|ILLINOIS|SKOKIE|CHICAGO|EVANSTON|NILES|LINCOLNWOOD)\b/i.test(combinedLoc)) {
     state = 'IL';
-  } else if (/^4[89]\d{3}/.test(cleanZip) || /\b(MI|MICHIGAN)\b/i.test(`${cleanAddr} ${cleanCity}`)) {
+  } else if (/^4[89]\d{3}/.test(cleanZip) || /\b(MI|MICHIGAN)\b/i.test(combinedLoc)) {
     state = 'MI';
-  } else if (/^4[67]\d{3}/.test(cleanZip) || /\b(IN|INDIANA|ELKHART|GOSHEN|MISHAWAKA|SOUTH BEND|MERRILLVILLE|VALPARAISO|CHESTERTON|HOBART|PORTER|WESTVILLE|PORTAGE|CROWN POINT|SCHERERVILLE|DYER|HIGHLAND|MUNSTER|GRIFFITH|HAMMOND|GARY|LAPORTE|MICHIGAN CITY)\b/i.test(`${cleanAddr} ${cleanCity}`)) {
+  } else if (/^4[67]\d{3}/.test(cleanZip) || /\b(IN|INDIANA|ELKHART|GOSHEN|MISHAWAKA|SOUTH BEND|MERRILLVILLE|VALPARAISO|CHESTERTON|HOBART|PORTER|WESTVILLE|PORTAGE|CROWN POINT|SCHERERVILLE|DYER|HIGHLAND|MUNSTER|GRIFFITH|HAMMOND|GARY|LAPORTE|MICHIGAN CITY)\b/i.test(combinedLoc)) {
     state = 'IN';
+  } else if (explicitStateMatch) {
+    state = explicitStateMatch[1];
   }
 
-  let effectiveCity = cleanCity;
-  if (!effectiveCity) {
-    effectiveCity = state === 'IL' ? 'Skokie' : 'Elkhart';
-  }
+  const effectiveCity = cleanCity;
 
   const queries = [];
   if (cleanAddr.includes(',') || /\b(IL|IN|MI|USA)\b/i.test(cleanAddr)) {
     queries.push(cleanAddr + (cleanAddr.includes('USA') ? '' : ', USA'));
   }
-  queries.push(`${cleanAddr}, ${effectiveCity}, ${state} ${cleanZip}, USA`.trim());
-  queries.push(`${cleanAddr}, ${effectiveCity}, ${state}, USA`.trim());
-  queries.push(`${cleanAddr}, USA`.trim());
+  const stateZip = [state, cleanZip].filter(Boolean).join(' ');
+  const structuredQuery = [cleanAddr, effectiveCity, stateZip, 'USA'].filter(Boolean).join(', ');
+  if (structuredQuery) queries.push(structuredQuery);
+  if (effectiveCity && state) {
+    queries.push(`${cleanAddr}, ${effectiveCity}, ${state}, USA`);
+  }
+  if (!effectiveCity && !cleanZip) {
+    queries.push(`${cleanAddr}, USA`);
+  }
 
   const cacheKey = `${cleanAddr}_${effectiveCity}_${state}_${cleanZip}`.toLowerCase().replace(/[^a-z0-9]/g, '');
 
