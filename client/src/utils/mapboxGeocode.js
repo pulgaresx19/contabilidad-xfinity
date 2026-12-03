@@ -38,8 +38,32 @@ function setGeocodeCache(key, value) {
   geocodeCache.set(key, value);
 }
 
+export const NAV_APP_STORAGE_KEY = 'xfinity_nav_app';
+export const VALID_NAV_APPS = ['google', 'apple', 'waze'];
+
+export function getPreferredNavApp() {
+  try {
+    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(NAV_APP_STORAGE_KEY) : null;
+    if (saved && VALID_NAV_APPS.includes(saved)) {
+      return saved;
+    }
+  } catch (_) {}
+  return 'google';
+}
+
+export function setPreferredNavApp(appType) {
+  const normalized = VALID_NAV_APPS.includes(appType) ? appType : 'google';
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(NAV_APP_STORAGE_KEY, normalized);
+    }
+  } catch (_) {}
+  return normalized;
+}
+
 /**
  * Detects the US state abbreviation (IL, IN, MI, or explicit 2-letter US state) from address, city, and zip code.
+ * Returns '' if uncertain so external map apps don't get polluted with a wrong state.
  */
 export function detectOrderState(address = '', city = '', zipCode = '') {
   const cleanAddr = String(address || '').trim();
@@ -52,8 +76,8 @@ export function detectOrderState(address = '', city = '', zipCode = '') {
   if (/^4[67]\d{3}/.test(cleanZip)) return 'IN';
   if (/^4[89]\d{3}/.test(cleanZip)) return 'MI';
 
-  // 2. Check explicit 2-letter US state abbreviation if written in address/city (e.g., ", FL" or "TX 75001")
-  const explicitStateMatch = combined.match(/(?:,\s*|\s+)([A-Z]{2})(?:\s+\d{5})?$/);
+  // 2. Check explicit 2-letter US state abbreviation anywhere in address/city (e.g., ", FL 33131" or ", TX")
+  const explicitStateMatch = combined.match(/(?:,\s*|\s)([A-Z]{2})(?:\s+\d{5}(?:-\d{4})?)?(?:\s*,|\s*$)/);
   if (explicitStateMatch && US_STATES.has(explicitStateMatch[1])) {
     return explicitStateMatch[1];
   }
@@ -69,46 +93,103 @@ export function detectOrderState(address = '', city = '', zipCode = '') {
     return 'IN';
   }
 
-  // 4. If a non-Midwest 5-digit ZIP is present (e.g. Florida 33131, Texas 75001), do NOT force 'IN'
-  if (/^\d{5}/.test(cleanZip)) {
-    return '';
-  }
+  // 4. Do NOT guess a wrong state/city when unknown
+  return '';
+}
 
-  // Default to IL when city is empty (default Skokie area) or IN otherwise
-  return cleanCity ? 'IN' : 'IL';
+function cleanStreetForNavigation(rawAddress = '') {
+  return String(rawAddress || '')
+    .replace(/\b(?:APT|APARTMENT|UNIT|STE|SUITE|LOT|BLDG|BUILDING|FL|FLOOR|RM|ROOM)\s*#?\s*[A-Z0-9-]+\b/gi, '')
+    .replace(/\s+#\s*[A-Z0-9-]+\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/,\s*,+/g, ',')
+    .replace(/^[\s,]+|[\s,]+$/g, '');
+}
+
+function getOrderExactCoords(order) {
+  if (!order || order.isApproximate) return null;
+  const lat = Number(order.latitude);
+  const lng = Number(order.longitude);
+  if (Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0 && lng !== 0) {
+    if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+      return { lat, lng };
+    }
+  }
+  return null;
 }
 
 function encodeOrderDestination(order) {
-  const state = detectOrderState(order.address, order.city, order.zip_code);
-  const defaultCity = state === 'IL' ? 'Skokie' : (state === 'IN' ? 'Elkhart' : '');
-  const city = (order.city || defaultCity).trim();
-  const zip = (order.zip_code || '').trim();
-  const stateZip = [state, zip].filter(Boolean).join(' ');
-  const fullAddr = [order.address || '', city, stateZip].filter(Boolean).join(', ').trim();
-  return encodeURIComponent(fullAddr);
-}
+  const street = cleanStreetForNavigation(order.address || '');
+  const city = String(order.city || '').trim();
+  const zip = String(order.zip_code || '').trim();
+  const state = detectOrderState(street, city, zip);
 
-/**
- * Builds an external Turn-by-Turn GPS navigation URL (Google Maps or Waze)
- * with the dynamically detected state instead of blindly forcing IN.
- */
-export function buildNavigationUrl(order, appType = 'google') {
-  if (!order) return '#';
-  const enc = encodeOrderDestination(order);
+  const parts = [];
+  if (street) parts.push(street);
 
-  if (appType === 'waze') {
-    return `https://waze.com/ul?q=${enc}&navigate=yes`;
+  const streetUpper = street.toUpperCase();
+  if (city && !streetUpper.includes(city.toUpperCase())) {
+    parts.push(city);
   }
-  return `https://www.google.com/maps/dir/?api=1&destination=${enc}`;
+
+  const stateZipParts = [];
+  if (state && !new RegExp(`\\b${state}\\b`, 'i').test(street)) {
+    stateZipParts.push(state);
+  }
+  if (zip && !street.includes(zip)) {
+    stateZipParts.push(zip);
+  }
+  const stateZip = stateZipParts.join(' ').trim();
+  if (stateZip) parts.push(stateZip);
+
+  const fullAddr = parts.filter(Boolean).join(', ').trim();
+  return encodeURIComponent(fullAddr || order.address || '');
+}
+
+function resolveNavTarget(order) {
+  const coords = getOrderExactCoords(order);
+  if (coords) {
+    return {
+      isCoords: true,
+      lat: coords.lat,
+      lng: coords.lng,
+      param: `${coords.lat},${coords.lng}`
+    };
+  }
+  return {
+    isCoords: false,
+    param: encodeOrderDestination(order)
+  };
 }
 
 /**
- * Opens external GPS navigation cleanly across Desktop, mobile browsers, and PWAs.
- * Avoids leaving a blank SFSafariViewController / Chrome Custom Tab with an 'X' button
- * when returning from the native Maps app in standalone PWA mode.
+ * Builds an external Turn-by-Turn GPS navigation URL (Google Maps, Apple Maps, or Waze)
+ * prioritizing exact coordinates when available and never forcing a wrong city/state.
  */
-export function openNavigationUrl(order, appType = 'google') {
-  const url = buildNavigationUrl(order, appType);
+export function buildNavigationUrl(order, appType = null) {
+  if (!order) return '#';
+  const app = VALID_NAV_APPS.includes(appType) ? appType : getPreferredNavApp();
+  const target = resolveNavTarget(order);
+
+  if (app === 'waze') {
+    return target.isCoords
+      ? `https://waze.com/ul?ll=${target.param}&navigate=yes`
+      : `https://waze.com/ul?q=${target.param}&navigate=yes`;
+  }
+  if (app === 'apple') {
+    return `https://maps.apple.com/?daddr=${target.param}&dirflg=d`;
+  }
+  return `https://www.google.com/maps/dir/?api=1&destination=${target.param}&travelmode=driving`;
+}
+
+/**
+ * Opens external GPS navigation cleanly across Desktop, mobile browsers, and PWAs,
+ * respecting the user's selected map app (Google Maps, Apple Maps, or Waze).
+ */
+export function openNavigationUrl(order, appType = null) {
+  if (!order) return;
+  const app = VALID_NAV_APPS.includes(appType) ? appType : getPreferredNavApp();
+  const url = buildNavigationUrl(order, app);
   if (!url || url === '#') return;
 
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
@@ -120,10 +201,16 @@ export function openNavigationUrl(order, appType = 'google') {
   );
 
   if (isIOS && isStandalone) {
-    const enc = encodeOrderDestination(order);
-    window.location.href = appType === 'waze'
-      ? `waze://?q=${enc}&navigate=yes`
-      : `maps://?daddr=${enc}&dirflg=d`;
+    const target = resolveNavTarget(order);
+    if (app === 'waze') {
+      window.location.href = target.isCoords
+        ? `waze://?ll=${target.param}&navigate=yes`
+        : `waze://?q=${target.param}&navigate=yes`;
+    } else if (app === 'apple') {
+      window.location.href = `maps://?daddr=${target.param}&dirflg=d`;
+    } else {
+      window.location.href = `comgooglemaps://?daddr=${target.param}&directionsmode=driving`;
+    }
     return;
   }
 

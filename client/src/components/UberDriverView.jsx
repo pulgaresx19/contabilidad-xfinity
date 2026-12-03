@@ -2556,9 +2556,9 @@ export default function UberDriverView({
     return `${Math.abs(lat).toFixed(5)}° ${latDir}, ${Math.abs(lng).toFixed(5)}° ${lngDir}`;
   };
 
-  // Open native navigation with dynamically detected state (IL, IN, MI)
+  // Open native navigation with dynamically detected state / exact coordinates
   const getNavUrl = (order) => {
-    return buildNavigationUrl(order, 'google');
+    return buildNavigationUrl(order);
   };
 
   // --- FISCAL WORKDAY & MILEAGE HANDLERS (IRS / 1099) ---
@@ -2571,7 +2571,7 @@ export default function UberDriverView({
 
     // Si el control fiscal está desactivado, si no es el día de hoy, o si la jornada ya fue iniciada: abrir mapa directo
     if (!isMileageEnabled || !isToday || hasStartedWorkday) {
-      openNavigationUrl(order, 'google');
+      openNavigationUrl(order);
       return;
     }
     // Si está habilitado hoy y aún no se inicia la jornada: mostrar micro-confirmación
@@ -2581,7 +2581,7 @@ export default function UberDriverView({
 
   const handleViewOnlyMap = () => {
     if (pendingNavOrder) {
-      openNavigationUrl(pendingNavOrder, 'google');
+      openNavigationUrl(pendingNavOrder);
     }
     setShowStartWorkdayPrompt(false);
     setPendingNavOrder(null);
@@ -2613,7 +2613,7 @@ export default function UberDriverView({
     }
 
     if (target) {
-      openNavigationUrl(target, 'google');
+      openNavigationUrl(target);
     }
     setShowStartWorkdayPrompt(false);
     setPendingNavOrder(null);

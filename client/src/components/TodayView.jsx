@@ -168,7 +168,7 @@ export default function TodayView({
     );
 
     if (!isMileageEnabled || !isToday || hasStartedWorkday) {
-      openNavigationUrl(order, 'google');
+      openNavigationUrl(order);
       return;
     }
     setPendingNavOrder(order);
@@ -177,7 +177,7 @@ export default function TodayView({
 
   const handleViewOnlyMap = () => {
     if (pendingNavOrder) {
-      openNavigationUrl(pendingNavOrder, 'google');
+      openNavigationUrl(pendingNavOrder);
     }
     setShowStartWorkdayPrompt(false);
     setPendingNavOrder(null);
@@ -209,7 +209,7 @@ export default function TodayView({
     }
 
     if (target) {
-      openNavigationUrl(target, 'google');
+      openNavigationUrl(target);
     }
     setShowStartWorkdayPrompt(false);
     setPendingNavOrder(null);

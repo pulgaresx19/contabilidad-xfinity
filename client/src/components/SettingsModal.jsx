@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { X, Settings, Save, Check, Calendar, DollarSign, ShieldCheck, Sun, Moon, Monitor, Sparkles, Wifi, MessageSquare, RotateCcw, ChevronRight, ChevronDown, Lock, Car, FileText } from 'lucide-react';
+import { X, Settings, Save, Check, Calendar, DollarSign, ShieldCheck, Sun, Moon, Monitor, Sparkles, Wifi, MessageSquare, RotateCcw, ChevronRight, ChevronDown, Lock, Car, FileText, Navigation } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { getAuraCoreUrl, setAuraCoreUrl, resetAuraCoreUrl, checkAuraCoreHealth } from '../services/auraService';
 import { DEFAULT_SMS_TEMPLATE } from '../utils/smsUtils';
 import { DEFAULT_RATE_CARD, normalizeRateCard } from '../utils/rateUtils';
 import { isAuraPinAuthorized, authorizeAuraWithPin } from '../utils/pinAuth';
+import { getPreferredNavApp, setPreferredNavApp } from '../utils/mapboxGeocode';
 import AiDeductionGuideModal from './AiDeductionGuideModal';
 
 const WEEK_DAYS = [
@@ -39,6 +40,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
   const [auraHealth, setAuraHealth] = useState(null);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isRateCardExpanded, setIsRateCardExpanded] = useState(false);
+  const [navApp, setNavApp] = useState(() => getPreferredNavApp());
 
   const testAuraConnection = async (customUrl, isInitialOpen = false) => {
     if (!isInitialOpen && (auraPinEdited || !auraPinAuthorized)) {
@@ -72,6 +74,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
 
   useEffect(() => {
     if (isOpen) {
+      setNavApp(getPreferredNavApp());
       const alreadyAuth = isAuraPinAuthorized();
       setAuraPinAuthorized(alreadyAuth);
       setAuraPin(alreadyAuth ? '••••••' : '');
@@ -207,6 +210,7 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
     setLoading(true);
     setSaved(false);
     setAuraCoreUrl(auraUrl);
+    setPreferredNavApp(navApp);
 
     try {
       const res = await fetch('/api/settings', {
@@ -355,6 +359,47 @@ export default function SettingsModal({ isOpen, onClose, onSettingsSaved }) {
                 <span>Auto</span>
               </button>
             </div>
+          </div>
+
+          {/* 2B. APLICACIÓN DE NAVEGACIÓN GPS */}
+          <div className="bg-[#16202c]/90 border border-white/10 rounded-2xl p-3.5 space-y-2.5 shadow-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                <Navigation className="h-4 w-4 text-emerald-400" />
+                <span>Mapa para GPS</span>
+              </span>
+              <span className="text-[10px] text-emerald-400 font-bold bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-800/40">
+                {navApp === 'google' ? 'Google Maps' : navApp === 'apple' ? 'Apple Maps' : 'Waze'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 pt-0.5">
+              {[
+                { id: 'google', label: 'Google Maps', activeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-sm' },
+                { id: 'apple', label: 'Apple Maps', activeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 shadow-sm' },
+                { id: 'waze', label: 'Waze', activeClass: 'bg-purple-500/20 text-purple-300 border-purple-500/40 shadow-sm' }
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setNavApp(opt.id);
+                    setPreferredNavApp(opt.id);
+                  }}
+                  className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1.5 border text-xs font-bold transition select-none cursor-pointer ${
+                    navApp === opt.id
+                      ? opt.activeClass
+                      : 'bg-[#0f1722] border-white/10 text-slate-400 hover:text-white hover:border-white/20'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <p className="text-[10.5px] text-slate-400 leading-snug">
+              Elige qué aplicación se abrirá al tocar GPS en Jornada o Cierres. En iPhone (PWA), Google Maps y Waze requieren tener la app instalada.
+            </p>
           </div>
 
           {/* 3. TARIFARIO OFICIAL DE CÓDIGOS DE PAGO (EMPIRE CABLE / XFINITY) */}
