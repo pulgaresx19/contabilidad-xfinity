@@ -16,6 +16,7 @@ import ZoomableImageViewer from './ZoomableImageViewer';
 import PdfDocumentViewer from './PdfDocumentViewer';
 import EmptyStateCard from './EmptyStateCard';
 import { getOrderRemark, getBoreInfo, formatCableType } from '../utils/remarkUtils';
+import { cleanJobId } from '../utils/jobIdUtils';
 import { stampReceiptPhoto } from '../utils/receiptStamper';
 import { formatAdjustmentReason } from '../utils/adjustmentUtils';
 import { calcOrderRate, normalizeRateCard, DEFAULT_RATE_CARD } from '../utils/rateUtils';
@@ -616,7 +617,7 @@ export default function HistoryView({
         ? ` [AJUSTE SUPERVISOR: ${o.manual_adjustment > 0 ? `+$${o.manual_adjustment}` : `-$${Math.abs(o.manual_adjustment)}`} (${formatAdjustmentReason(o.adjustment_reason) || 'Inconsistencia'})]`
         : '';
       const photosTxt = o.photos_count > 0 ? ` (${o.photos_count} fotos de respaldo)` : ' (Sin fotos)';
-      return `${idx + 1}. Job #${o.job_id} | ${o.work_date}
+      return `${idx + 1}. Job #${cleanJobId(o.job_id)} | ${o.work_date}
    📍 ${o.address}, ${o.city}
    📏 ${o.drop_footage} ft (${formatCableType(o.cable_type)})${boreTxt}${rdTxt}${footTxt}${adjTxt}${photosTxt}
    💵 Valor Cobrable: $${o.rate_calculated}`;
@@ -647,7 +648,7 @@ ${jobLines}
     const remark = getOrderRemark(order);
 
     const text = `📋 *COMPROBANTE DE TRABAJO - XFINITY*
-🔢 *Work Order #:* ${order.job_id}
+🔢 *Work Order #:* ${cleanJobId(order.job_id)}
 📅 *Fecha Ejecución:* ${order.work_date}
 📍 *Dirección:* ${order.address}${order.city ? `, ${order.city}` : ''}
 📏 *Pies / Drop:* ${order.drop_footage} ft (${formatCableType(order.cable_type)})

@@ -9,6 +9,7 @@ import LiveCameraModal from './LiveCameraModal';
 import VisitedSiteToggle, { isMileageTrackingEnabled } from './VisitedSiteToggle';
 import { stampPhotoWithWatermark } from '../utils/watermark';
 import { formatCableType, getBoreInfo } from '../utils/remarkUtils';
+import { cleanJobId } from '../utils/jobIdUtils';
 import {
   PHOTO_STEPS,
   isStepCompleted,
@@ -386,7 +387,7 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
 
     const text = `📋 *REPORTE DE TRABAJO*
 📅 *Fecha:* ${order.work_date}
-🔢 *Orden #:* ${order.job_id}
+🔢 *Orden #:* ${cleanJobId(order.job_id)}
 📍 *Dirección:* ${order.address}${order.city ? `, ${order.city}` : ''}
 📏 *Pies / Drop:* ${order.drop_footage} ft (${formatCableType(order.cable_type)})
 🚧 *Cruce (Bore):* ${boreSummary}

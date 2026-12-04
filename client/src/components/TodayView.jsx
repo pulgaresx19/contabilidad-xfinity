@@ -23,6 +23,7 @@ import { getLocalDateStr, normalizeDateStr, formatDateFriendly } from '../utils/
 import { openNavigationUrl } from '../utils/mapboxGeocode';
 import { getCustomerSmsUrl, formatPhoneDisplay } from '../utils/smsUtils';
 import { getOrderRemark, getOrderFieldBadges, getBoreInfo, formatCableType } from '../utils/remarkUtils';
+import { cleanJobId } from '../utils/jobIdUtils';
 import ZoomableImageViewer from './ZoomableImageViewer';
 import { parseAdjustmentItems, formatAdjustmentReason, calculateNetAdjustment } from '../utils/adjustmentUtils';
 import { calcOrderRate, getCachedRateCard } from '../utils/rateUtils';
@@ -810,11 +811,12 @@ export default function TodayView({
   };
 
   const getReportText = (order) => {
+    const officialJobId = cleanJobId(order.job_id);
     const isCancelled = order.status === 'No Realizado' || order.status === 'Cancelado';
     if (isCancelled) {
       return `🚫 *CONSTANCIA DE TRABAJO NO REALIZADO*
 📅 *Fecha:* ${order.work_date}
-🔢 *Orden #:* ${order.job_id}
+🔢 *Orden #:* ${officialJobId}
 📍 *Dirección:* ${order.address}${order.city ? `, ${order.city}` : ''}${order.phone ? `\n📞 *Teléfono:* ${order.phone}` : ''}
 ⚠️ *Motivo:* ${order.cancel_reason || 'Inconveniente en la propiedad'}
 ❌ *Estado:* NO REALIZADO`;
@@ -833,7 +835,7 @@ export default function TodayView({
 
     return `📋 *REPORTE DE TRABAJO*
 📅 *Fecha:* ${order.work_date}
-🔢 *Orden #:* ${order.job_id}
+🔢 *Orden #:* ${officialJobId}
 📍 *Dirección:* ${order.address}${order.city ? `, ${order.city}` : ''}
 📏 *Pies / Drop:* ${order.drop_footage} ft (${formatCableType(order.cable_type)})
 🚗 *Cruce / Bore:* ${boreLabel}

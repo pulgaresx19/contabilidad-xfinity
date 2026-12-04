@@ -13,6 +13,7 @@ import {
   getPreviousMonth, getNextMonth, formatDateFriendly 
 } from '../utils/dateUtils';
 import { getOrderRemark, getBoreInfo, formatCableType } from '../utils/remarkUtils';
+import { cleanJobId } from '../utils/jobIdUtils';
 import AddExpenseModal from './AddExpenseModal';
 import EditJobModal from './EditJobModal';
 import ShareReportModal from './ShareReportModal';
@@ -122,7 +123,7 @@ export default function MonthlyView({
     const remark = getOrderRemark(order);
 
     const text = `📋 *COMPROBANTE DE TRABAJO - XFINITY*
-🔢 *Work Order #:* ${order.job_id}
+🔢 *Work Order #:* ${cleanJobId(order.job_id)}
 📅 *Fecha Ejecución:* ${order.work_date}
 📍 *Dirección:* ${order.address}${order.city ? `, ${order.city}` : ''}
 📏 *Pies / Drop:* ${order.drop_footage} ft (${formatCableType(order.cable_type)})
@@ -152,7 +153,7 @@ export default function MonthlyView({
 
   const copyWeeklyAudit = (w) => {
     const jobList = (w.orders || []).map((o, idx) => 
-      `  ${idx + 1}. Job #${o.job_id}: ${o.address} (${o.drop_footage || 0} ft, ${formatCableType(o.cable_type)}) - $${o.rate_calculated || 0}`
+      `  ${idx + 1}. Job #${cleanJobId(o.job_id)}: ${o.address} (${o.drop_footage || 0} ft, ${formatCableType(o.cable_type)}) - $${o.rate_calculated || 0}`
     ).join('\n');
 
     const text = `📊 *CIERRE SEMANAL - SEMANA ${w.displayLabel || w.key}*

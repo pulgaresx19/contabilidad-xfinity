@@ -1436,6 +1436,96 @@ app.post('/api/parse-dispatch', (req, res) => {
   }
 });
 
+// Helper: resolve resend suffix (-RN# / -RC#) for a job_id against existing history
+function resolveResendJobId(rawJobId, targetDate) {
+  const trimmed = String(rawJobId || '').trim();
+  const baseId = trimmed.replace(/-R[CN]\d+$/i, '');
+  if (!baseId) {
+    return { original_job_id: '', assigned_job_id: '', suffix: '', is_resend: false, prev_status: null, prev_date: null };
+  }
+
+  const escapedBase = baseId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const suffixRegex = new RegExp(`^${escapedBase}-R[CN]\\d+$`, 'i');
+
+  const candidates = db.prepare(`
+    SELECT id, job_id, work_date, status
+    FROM work_orders
+    WHERE job_id = ? OR job_id LIKE ? OR job_id LIKE ?
+    ORDER BY work_date DESC, id DESC
+  `).all(baseId, `${baseId}-RN%`, `${baseId}-RC%`);
+
+  const matches = candidates.filter((m) => m.job_id === baseId || suffixRegex.test(m.job_id));
+  if (matches.length === 0) {
+    return { original_job_id: baseId, assigned_job_id: baseId, suffix: '', is_resend: false, prev_status: null, prev_date: null };
+  }
+
+  const sameDay = matches.find((m) => m.work_date === targetDate);
+  if (sameDay) {
+    return {
+      original_job_id: baseId,
+      assigned_job_id: sameDay.job_id,
+      suffix: '',
+      is_resend: false,
+      same_day: true,
+      prev_status: sameDay.status,
+      prev_date: sameDay.work_date
+    };
+  }
+
+  const latest = matches[0];
+  if (latest.status === 'Pendiente') {
+    return {
+      original_job_id: baseId,
+      assigned_job_id: latest.job_id,
+      suffix: '',
+      is_resend: false,
+      prev_status: latest.status,
+      prev_date: latest.work_date
+    };
+  }
+
+  let maxNum = 0;
+  for (const m of matches) {
+    const match = String(m.job_id).match(/-R[CN](\d+)$/i);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+
+  const nextNum = maxNum + 1;
+  const letter = latest.status === 'Completado' ? 'C' : 'N';
+  const suffix = `-R${letter}${nextNum}`;
+  return {
+    original_job_id: baseId,
+    assigned_job_id: `${baseId}${suffix}`,
+    suffix,
+    is_resend: true,
+    prev_status: latest.status,
+    prev_date: latest.work_date
+  };
+}
+
+// 8b. Check job_id history before batch import (for AI scanner preview)
+app.post('/api/orders/check-history', (req, res) => {
+  try {
+    const { job_ids, work_date } = req.body || {};
+    if (!Array.isArray(job_ids)) {
+      return res.status(400).json({ error: 'Se requiere un arreglo de job_ids' });
+    }
+    const targetDate = work_date || getLocalTodayStr();
+    const results = {};
+    for (const rawId of job_ids) {
+      const key = String(rawId || '').trim();
+      if (!key) continue;
+      results[key] = resolveResendJobId(key, targetDate);
+    }
+    res.json({ results });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // 9. Batch import parsed orders
 app.post('/api/batch-import', (req, res) => {
   try {
@@ -1486,12 +1576,15 @@ app.post('/api/batch-import', (req, res) => {
     `);
 
     const transaction = db.transaction((items) => {
-      let count = 0;
+      const imported = [];
       for (let i = 0; i < items.length; i++) {
         const rawItem = items[i] || {};
-        const cleanJobId = String(rawItem.job_id || '').trim() || `SIN-ID-${Date.now()}-${i + 1}`;
+        const workDate = rawItem.work_date || getLocalTodayStr();
+        const rawId = String(rawItem.job_id || '').trim();
+        const resolved = rawId ? resolveResendJobId(rawId, workDate) : null;
+        const cleanJobId = (resolved && resolved.assigned_job_id) ? resolved.assigned_job_id : `SIN-ID-${Date.now()}-${i + 1}`;
         const item = {
-          work_date: rawItem.work_date || getLocalTodayStr(),
+          work_date: workDate,
           tech_id: rawItem.tech_id || 'Javier (P0G1)',
           job_id: cleanJobId,
           address: String(rawItem.address || '').trim(),
@@ -1520,18 +1613,19 @@ app.post('/api/batch-import', (req, res) => {
           longitude: rawItem.longitude ? parseFloat(rawItem.longitude) : null
         };
         stmt.run(item);
-        count++;
+        imported.push(item);
       }
-      return count;
+      return imported;
     });
 
-    const insertedCount = transaction(orders);
+    const importedOrders = transaction(orders);
+    const insertedCount = importedOrders.length;
 
     // Background geocode newly imported orders without blocking client response
     setTimeout(async () => {
       try {
         const updateStmt = db.prepare('UPDATE work_orders SET latitude = ?, longitude = ? WHERE id = ?');
-        for (const ord of orders) {
+        for (const ord of importedOrders) {
           const row = db.prepare('SELECT id, address, city, zip_code, latitude, longitude FROM work_orders WHERE job_id = ?').get(ord.job_id);
           if (row && (!row.latitude || !row.longitude)) {
             const geo = await geocodeAddress(row.address, row.city, row.zip_code);
@@ -1545,7 +1639,7 @@ app.post('/api/batch-import', (req, res) => {
       }
     }, 100);
 
-    res.json({ success: true, count: insertedCount });
+    res.json({ success: true, count: insertedCount, orders: importedOrders });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

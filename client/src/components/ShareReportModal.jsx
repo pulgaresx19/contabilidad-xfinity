@@ -3,6 +3,7 @@ import {
   X, Share2, Copy, Check, CheckCheck, Camera, ExternalLink, AlertCircle, AlertTriangle
 } from 'lucide-react';
 import { getBoreInfo, formatCableType } from '../utils/remarkUtils';
+import { cleanJobId } from '../utils/jobIdUtils';
 
 export default function ShareReportModal({ isOpen, order, onClose, onOrderUpdated, onShared }) {
   const [reportText, setReportText] = useState('');
@@ -28,11 +29,12 @@ export default function ShareReportModal({ isOpen, order, onClose, onOrderUpdate
     setIsSharedState(Boolean(order.whatsapp_shared || order.whatsapp_shared_at));
     const isOrderCancelled = order.status === 'No Realizado' || order.status === 'Cancelado';
 
+    const officialJobId = cleanJobId(order.job_id);
     let initialText = '';
     if (isOrderCancelled) {
       initialText = `🚫 *CONSTANCIA DE TRABAJO NO REALIZADO*
 📅 *Fecha:* ${order.work_date}
-🔢 *Orden #:* ${order.job_id}
+🔢 *Orden #:* ${officialJobId}
 📍 *Dirección:* ${order.address}${order.city ? `, ${order.city}` : ''}${order.phone ? `\n📞 *Teléfono:* ${order.phone}` : ''}
 ⚠️ *Motivo:* ${order.cancel_reason || 'Inconveniente en la propiedad'}
 ❌ *Estado:* NO REALIZADO`;
@@ -51,7 +53,7 @@ export default function ShareReportModal({ isOpen, order, onClose, onOrderUpdate
 
       initialText = `📋 *REPORTE DE TRABAJO*
 📅 *Fecha:* ${order.work_date}
-🔢 *Orden #:* ${order.job_id}
+🔢 *Orden #:* ${officialJobId}
 📍 *Dirección:* ${order.address}${order.city ? `, ${order.city}` : ''}
 📏 *Pies / Drop:* ${order.drop_footage} ft (${formatCableType(order.cable_type)})
 🚗 *Cruce / Bore:* ${boreLabel}
@@ -156,7 +158,8 @@ export default function ShareReportModal({ isOpen, order, onClose, onOrderUpdate
             }
             if (blob) {
               const cleanCat = (p.category || (isCancelled ? 'constancia_no_realizado' : 'evidencia')).replace(/[^a-zA-Z0-9]/g, '_');
-              const prefix = isCancelled ? `NoRealizado_${order.job_id}` : `Job_${order.job_id}`;
+              const officialIdForShare = cleanJobId(order.job_id);
+              const prefix = isCancelled ? `NoRealizado_${officialIdForShare}` : `Job_${officialIdForShare}`;
               const file = new File(
                 [blob],
                 `${prefix}_${i + 1}_${cleanCat}.jpg`,
@@ -170,9 +173,10 @@ export default function ShareReportModal({ isOpen, order, onClose, onOrderUpdate
         }
       }
 
+      const officialIdTitle = cleanJobId(order.job_id);
       const shareTitle = isCancelled
-        ? `Constancia No Realizado #${order.job_id}`
-        : `Reporte #${order.job_id}`;
+        ? `Constancia No Realizado #${officialIdTitle}`
+        : `Reporte #${officialIdTitle}`;
 
       // 3. Compartir nativamente con Web Share (archivos + texto juntos)
       if (filesToShare.length > 0 && navigator.canShare && navigator.canShare({ files: filesToShare })) {

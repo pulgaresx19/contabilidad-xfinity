@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Camera, Check, AlertCircle, Trash2, Plus, X, Eye,
   Image as ImageIcon, MapPin, Ruler, Maximize2, Phone, CheckCircle2, Sparkles,
-  ChevronDown, ChevronRight, Route, ArrowUpDown, Loader2
+  ChevronDown, ChevronRight, Route, ArrowUpDown, Loader2, RotateCcw
 } from 'lucide-react';
 import { getLocalDateStr, normalizeDateStr } from '../utils/dateUtils';
 import { interactWithAuraCore } from '../services/auraService';
@@ -43,6 +43,7 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
   const [showAiGuideModal, setShowAiGuideModal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState(null);
+  const [resendAlerts, setResendAlerts] = useState([]);
   const [expandedRateMap, setExpandedRateMap] = useState({});
 
   const toggleExpandRate = (idOrIdx) => {
@@ -71,6 +72,7 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
     setScanRouteMode('none');
     setOrganizingRoute(false);
     originalScanOrdersRef.current = [];
+    setResendAlerts([]);
     setExpandedRateMap({});
     setRawAiText('');
     setShowRawText(false);
@@ -345,13 +347,49 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
         };
       });
 
-      setExtractedOrders(mappedOrders);
-      originalScanOrdersRef.current = [...mappedOrders];
+      // Check job_id history in DB to assign -RN# / -RC# suffixes for resent jobs
+      let finalOrders = mappedOrders;
+      const detectedResends = [];
+      try {
+        const jobIdsToCheck = mappedOrders.map(o => o.job_id).filter(Boolean);
+        if (jobIdsToCheck.length > 0) {
+          const histRes = await fetch('/api/orders/check-history', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              job_ids: jobIdsToCheck,
+              work_date: mappedOrders[0]?.work_date || sheetDate
+            })
+          });
+          if (histRes.ok) {
+            const histData = await histRes.json();
+            const resultsMap = histData?.results || {};
+            finalOrders = mappedOrders.map((ord) => {
+              const info = ord.job_id ? resultsMap[ord.job_id] : null;
+              if (info && info.is_resend && info.assigned_job_id) {
+                detectedResends.push({
+                  original_job_id: info.original_job_id,
+                  assigned_job_id: info.assigned_job_id,
+                  suffix: info.suffix,
+                  prev_status: info.prev_status,
+                  prev_date: info.prev_date
+                });
+                return { ...ord, job_id: info.assigned_job_id };
+              }
+              return ord;
+            });
+          }
+        }
+      } catch (_) {}
+
+      setResendAlerts(detectedResends);
+      setExtractedOrders(finalOrders);
+      originalScanOrdersRef.current = [...finalOrders];
       setScanRouteMode('none');
 
       // Pre-geocodificación en segundo plano (nunca guarda coordenadas aproximadas ni pisa direcciones editadas por el usuario)
       Promise.all(
-        mappedOrders.map(async (ord) => {
+        finalOrders.map(async (ord) => {
           if (ord.latitude && ord.longitude) return ord;
           try {
             const geo = await geocodeAddressWithMapbox(ord.address, ord.city, ord.zip_code);
@@ -845,6 +883,30 @@ export default function ScanModal({ isOpen, onClose, onOrdersSaved, defaultTech 
             <div className="p-3 bg-cyan-500/15 border border-cyan-500/30 rounded-xl flex items-center justify-center gap-2.5 text-cyan-300 text-xs">
               <div className="w-4 h-4 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin shrink-0"></div>
               <span className="font-bold">Analizando foto de la hoja...</span>
+            </div>
+          )}
+
+          {/* Aviso compacto de trabajos reenviados detectados en historial */}
+          {!scanning && resendAlerts.length > 0 && (
+            <div className="p-3 bg-cyan-500/15 border border-cyan-500/30 rounded-xl space-y-1.5 text-xs">
+              <div className="flex items-center gap-2 text-cyan-300 font-bold">
+                <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Historial detectado ({resendAlerts.length} {resendAlerts.length === 1 ? 'trabajo reenviado' : 'trabajos reenviados'}):
+                </span>
+              </div>
+              <div className="space-y-1 pl-5">
+                {resendAlerts.map((a, idx) => (
+                  <div key={idx} className="text-[11px] text-slate-200 flex flex-wrap items-center gap-x-1.5">
+                    <span className="font-mono font-bold text-cyan-300">#{a.original_job_id}</span>
+                    <span className="text-slate-400">→ entra como</span>
+                    <span className="font-mono font-bold text-amber-300">{a.suffix}</span>
+                    <span className="text-slate-400">
+                      (antes {a.prev_status} el {a.prev_date})
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
