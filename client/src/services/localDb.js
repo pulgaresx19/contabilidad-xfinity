@@ -1752,6 +1752,89 @@ export async function getOrderByJobId(jobId) {
   });
 }
 
+export async function resolveResendJobId(rawJobId, targetDate, allOrdersCache = null) {
+  const trimmed = String(rawJobId || '').trim();
+  const baseId = trimmed.replace(/-R[CN]\d+$/i, '');
+  if (!baseId) {
+    return { original_job_id: '', assigned_job_id: '', suffix: '', is_resend: false, prev_status: null, prev_date: null };
+  }
+
+  const allOrders = allOrdersCache || (await getOrders({}));
+  const escapedBase = baseId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const suffixRegex = new RegExp(`^${escapedBase}-R[CN]\\d+$`, 'i');
+
+  const matches = allOrders
+    .filter((m) => m.job_id === baseId || suffixRegex.test(String(m.job_id || '')))
+    .sort((a, b) => {
+      const dateCmp = String(b.work_date || '').localeCompare(String(a.work_date || ''));
+      if (dateCmp !== 0) return dateCmp;
+      return (b.id || 0) - (a.id || 0);
+    });
+
+  if (matches.length === 0) {
+    return { original_job_id: baseId, assigned_job_id: baseId, suffix: '', is_resend: false, prev_status: null, prev_date: null };
+  }
+
+  const normalizedTarget = normalizeDateStr(targetDate) || getLocalTodayStr();
+  const sameDay = matches.find((m) => normalizeDateStr(m.work_date) === normalizedTarget);
+  if (sameDay) {
+    return {
+      original_job_id: baseId,
+      assigned_job_id: sameDay.job_id,
+      suffix: '',
+      is_resend: false,
+      same_day: true,
+      prev_status: sameDay.status,
+      prev_date: sameDay.work_date
+    };
+  }
+
+  const latest = matches[0];
+  if (latest.status === 'Pendiente') {
+    return {
+      original_job_id: baseId,
+      assigned_job_id: latest.job_id,
+      suffix: '',
+      is_resend: false,
+      prev_status: latest.status,
+      prev_date: latest.work_date
+    };
+  }
+
+  let maxNum = 0;
+  for (const m of matches) {
+    const match = String(m.job_id || '').match(/-R[CN](\d+)$/i);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+
+  const nextNum = maxNum + 1;
+  const letter = latest.status === 'Completado' ? 'C' : 'N';
+  const suffix = `-R${letter}${nextNum}`;
+  return {
+    original_job_id: baseId,
+    assigned_job_id: `${baseId}${suffix}`,
+    suffix,
+    is_resend: true,
+    prev_status: latest.status,
+    prev_date: latest.work_date
+  };
+}
+
+export async function checkOrdersHistory(jobIds = [], workDate = null) {
+  const targetDate = normalizeDateStr(workDate) || getLocalTodayStr();
+  const allOrders = await getOrders({});
+  const results = {};
+  for (const rawId of jobIds) {
+    const key = String(rawId || '').trim();
+    if (!key) continue;
+    results[key] = await resolveResendJobId(key, targetDate, allOrders);
+  }
+  return { results };
+}
+
 export async function batchImportOrders(ordersList = []) {
   const results = {
     total: ordersList.length,
@@ -1765,10 +1848,13 @@ export async function batchImportOrders(ordersList = []) {
   for (let i = 0; i < ordersList.length; i++) {
     const raw = ordersList[i] || {};
     const cleanJobId = String(raw.job_id || '').trim();
+    const targetDate = normalizeDateStr(raw.work_date) || getLocalTodayStr();
+    const resolved = cleanJobId ? await resolveResendJobId(cleanJobId, targetDate) : null;
+    const finalJobId = (resolved && resolved.assigned_job_id) ? resolved.assigned_job_id : `SIN-ID-${Date.now()}-${i + 1}`;
     const o = {
       ...raw,
-      job_id: cleanJobId || `SIN-ID-${Date.now()}-${i + 1}`,
-      work_date: normalizeDateStr(raw.work_date) || getLocalTodayStr(),
+      job_id: finalJobId,
+      work_date: targetDate,
       status: raw.status || 'Pendiente',
       payment_status: raw.payment_status || 'Pendiente'
     };

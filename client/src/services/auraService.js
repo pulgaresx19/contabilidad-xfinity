@@ -209,41 +209,59 @@ export async function interactWithAuraCore({
   const image = imageFile ? await fileToInlineImage(imageFile) : null;
   const audio = audioBlob ? await blobToInlineAudio(audioBlob) : null;
 
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), image ? 38000 : 22000);
+  const maxAttempts = 3;
+  const retryDelaysMs = [1500, 3000];
 
-  try {
-    const res = await fetch(`${baseUrl}/api/interact`, {
-      method: 'POST',
-      headers: getAuraRequestHeaders(baseUrl),
-      signal: ctrl.signal,
-      body: JSON.stringify({
-        appId: 'contabilidad',
-        text: String(text || '').trim(),
-        image,
-        audio,
-        context: {
-          defaultTech,
-          defaultDate,
-          localSummary: buildLocalOrdersSummary(orders, summaryData)
-        }
-      })
-    });
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), image ? 38000 : 22000);
 
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok || !json.ok) {
-      throw new Error(json.error || `Error de AuraCore (HTTP ${res.status})`);
+    try {
+      const res = await fetch(`${baseUrl}/api/interact`, {
+        method: 'POST',
+        headers: getAuraRequestHeaders(baseUrl),
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          appId: 'contabilidad',
+          text: String(text || '').trim(),
+          image,
+          audio,
+          context: {
+            defaultTech,
+            defaultDate,
+            localSummary: buildLocalOrdersSummary(orders, summaryData)
+          }
+        })
+      });
+
+      const json = await res.json().catch(() => ({}));
+      const errMsg = json.error || `Error de AuraCore (HTTP ${res.status})`;
+      const isTransient503 = res.status === 503 || /503|alta demanda/i.test(errMsg);
+
+      if ((!res.ok || !json.ok) && isTransient503 && attempt < maxAttempts - 1) {
+        clearTimeout(timer);
+        await new Promise((r) => setTimeout(r, retryDelaysMs[attempt] || 2000));
+        continue;
+      }
+
+      if (!res.ok || !json.ok) {
+        throw new Error(errMsg);
+      }
+      return json;
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        throw new Error(`Tiempo agotado esperando respuesta de AuraCore (${baseUrl}).`);
+      }
+      if (/failed to fetch|load failed|networkerror/i.test(err?.message || '')) {
+        throw new Error(`No se pudo conectar con ${baseUrl}. Si tu URL de Vercel falló, toca Ajustes (⚙️) → "Auto".`);
+      }
+      if (/503|alta demanda/i.test(err?.message || '') && attempt < maxAttempts - 1) {
+        await new Promise((r) => setTimeout(r, retryDelaysMs[attempt] || 2000));
+        continue;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    return json;
-  } catch (err) {
-    if (err?.name === 'AbortError') {
-      throw new Error(`Tiempo agotado esperando respuesta de AuraCore (${baseUrl}).`);
-    }
-    if (/failed to fetch|load failed|networkerror/i.test(err?.message || '')) {
-      throw new Error(`No se pudo conectar con ${baseUrl}. Si tu URL de Vercel falló, toca Ajustes (⚙️) → "Auto".`);
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
   }
 }

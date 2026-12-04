@@ -1126,6 +1126,14 @@ export function initApiAdapter() {
           });
         }
 
+        if (cleanUrl === '/api/orders/check-history' && method === 'POST') {
+          const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
+          const jobIds = Array.isArray(body?.job_ids) ? body.job_ids : [];
+          const workDate = body?.work_date || null;
+          const historyData = await localDb.checkOrdersHistory(jobIds, workDate);
+          return jsonResponse(historyData);
+        }
+
         if (cleanUrl === '/api/batch-import' && method === 'POST') {
           const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
           const ordersList = body.orders || [];
