@@ -250,7 +250,7 @@ export default function TodayView({
   const [dispatchSheetsCount, setDispatchSheetsCount] = useState(0);
 
   const refreshSheetsCount = useCallback(() => {
-    fetch('/api/dispatch-sheets')
+    fetch('/api/dispatch-sheets?light=1')
       .then(r => r.ok ? r.json() : [])
       .then(list => {
         if (Array.isArray(list)) setDispatchSheetsCount(list.length);

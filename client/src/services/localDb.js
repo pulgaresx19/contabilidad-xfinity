@@ -502,8 +502,12 @@ export async function getOrders(filters = {}) {
 
         function finalize() {
           const orders = rawOrders.map((o) => {
-            const photos = photosByOrder[o.id] || [];
-            photos.sort((a, b) => (a.id || 0) - (b.id || 0));
+            const rawPhotos = photosByOrder[o.id] || [];
+            rawPhotos.sort((a, b) => (a.id || 0) - (b.id || 0));
+            // Omit photo_data base64 strings from list queries so iOS Safari never loads all historical photos into RAM
+            const photos = filters.includePhotoData
+              ? rawPhotos
+              : rawPhotos.map(({ photo_data, ...meta }) => meta);
             return {
               ...o,
               photos,

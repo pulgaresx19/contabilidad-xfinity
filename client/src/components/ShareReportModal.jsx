@@ -75,7 +75,13 @@ export default function ShareReportModal({ isOpen, order, onClose, onOrderUpdate
       return sorted.filter((p) => p.category !== 'Constancia No Realizado');
     };
 
-    if (order.photos && Array.isArray(order.photos) && order.photos.length > 0) {
+    const hasFullPhotos =
+      order.photos &&
+      Array.isArray(order.photos) &&
+      order.photos.length > 0 &&
+      order.photos.every((p) => Boolean(p.photo_data));
+
+    if (hasFullPhotos) {
       setOrderPhotos(filterPhotos(order.photos));
     } else {
       setLoadingPhotos(true);
@@ -84,7 +90,7 @@ export default function ShareReportModal({ isOpen, order, onClose, onOrderUpdate
         .then((data) => {
           setOrderPhotos(filterPhotos(data.photos || []));
         })
-        .catch(() => setOrderPhotos([]))
+        .catch(() => setOrderPhotos(filterPhotos(order.photos || [])))
         .finally(() => setLoadingPhotos(false));
     }
   }, [isOpen, order]);

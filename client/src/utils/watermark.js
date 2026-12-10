@@ -410,17 +410,19 @@ export async function stampPhotoWithWatermark(file, meta = {}) {
       gpsPromise = getDeviceLocation(5000).catch(() => null);
     }
 
-    // 2. Load file into HTML Image
+    // 2. Load file into HTML Image via ObjectURL (avoids duplicating raw camera file as base64 in RAM)
     const img = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const image = new Image();
-        image.onload = () => resolve(image);
-        image.onerror = reject;
-        image.src = e.target.result;
+      const objUrl = URL.createObjectURL(file);
+      const image = new Image();
+      image.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(image);
       };
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
+      image.onerror = (err) => {
+        URL.revokeObjectURL(objUrl);
+        reject(err);
+      };
+      image.src = objUrl;
     });
 
     if (!gps && gpsPromise) {
@@ -488,6 +490,9 @@ export async function stampPhotoWithWatermark(file, meta = {}) {
     const blob = await new Promise((resolve) => {
       canvas.toBlob(resolve, 'image/jpeg', meta.quality || 0.75);
     });
+
+    canvas.width = 0;
+    canvas.height = 0;
 
     if (!blob) return file;
 

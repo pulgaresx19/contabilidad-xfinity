@@ -484,6 +484,15 @@ export default function LiveCameraModal({
         canvas.toBlob(resolve, 'image/jpeg', 0.75);
       });
 
+      // Liberar buffers de canvas inmediatamente para evitar picos de RAM en iOS WebKit
+      canvas.width = 0;
+      canvas.height = 0;
+      if (instantSnapshot) {
+        instantSnapshot.width = 0;
+        instantSnapshot.height = 0;
+        instantSnapshot = null;
+      }
+
       if (!stampedBlob) {
         throw new Error('Error al generar la imagen de evidencia');
       }
@@ -531,17 +540,19 @@ export default function LiveCameraModal({
     setCapturing(true);
     try {
       const file = files[0];
-      // Cargar imagen en canvas y aplicar las coordenadas actuales
+      // Cargar imagen via ObjectURL (evita duplicar la foto original en Base64 dentro de RAM)
       const img = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          const image = new Image();
-          image.onload = () => resolve(image);
-          image.onerror = reject;
-          image.src = ev.target.result;
+        const objUrl = URL.createObjectURL(file);
+        const image = new Image();
+        image.onload = () => {
+          URL.revokeObjectURL(objUrl);
+          resolve(image);
         };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
+        image.onerror = (err) => {
+          URL.revokeObjectURL(objUrl);
+          reject(err);
+        };
+        image.src = objUrl;
       });
 
       const rawW = img.naturalWidth || 1280;
@@ -570,6 +581,9 @@ export default function LiveCameraModal({
       const blob = await new Promise((resolve) => {
         canvas.toBlob(resolve, 'image/jpeg', 0.75);
       });
+
+      canvas.width = 0;
+      canvas.height = 0;
 
       const stampedFile = new File([blob], file.name.replace(/\.[^/.]+$/, '') + '-stamped.jpg', {
         type: 'image/jpeg',

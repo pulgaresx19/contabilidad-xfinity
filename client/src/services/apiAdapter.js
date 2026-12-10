@@ -1148,6 +1148,9 @@ export function initApiAdapter() {
         if (cleanUrl === '/api/dispatch-sheets') {
           if (method === 'GET') {
             const sheets = await localDb.getDispatchSheets();
+            if (searchParams.get('light') === '1') {
+              return jsonResponse(sheets.map(({ photo_data, ...meta }) => meta));
+            }
             return jsonResponse(sheets);
           } else if (method === 'POST') {
             const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;

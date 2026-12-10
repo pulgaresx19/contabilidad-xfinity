@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   MapPin, Sparkles, AlertTriangle, Camera, Copy, Pencil, Maximize2, Check, Share2, CheckCheck
 } from 'lucide-react';
@@ -16,6 +16,26 @@ export default function HistoricalOrderCard({
   onSelectPhoto,
   isCopied = false
 }) {
+  const [loadedPhotos, setLoadedPhotos] = useState(() => order?.photos || []);
+
+  useEffect(() => {
+    const base = order?.photos || [];
+    setLoadedPhotos(base);
+    if (!order?.id || base.length === 0) return;
+    if (base.every((p) => Boolean(p.photo_data))) return;
+
+    let cancelled = false;
+    fetch(`/api/orders/${order.id}/photos`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && Array.isArray(data.photos) && data.photos.length > 0) {
+          setLoadedPhotos(data.photos);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [order?.id, order?.photos]);
+
   if (!order) return null;
 
   const isCompleted = order.status === 'Completado';
@@ -28,7 +48,7 @@ export default function HistoricalOrderCard({
     )
   );
 
-  const photos = order.photos || [];
+  const photos = loadedPhotos;
   const workPhotos = photos.filter((p) => p.category !== 'Constancia No Realizado');
   const displayPhotos = workPhotos.length > 0 ? workPhotos : photos;
   const cancelCount = Number(order.cancel_photos_count) || 0;
