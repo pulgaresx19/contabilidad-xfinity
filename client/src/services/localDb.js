@@ -5,8 +5,62 @@ const DB_NAME = 'ContabilidadXfinityDB';
 const DB_VERSION = 5;
 
 let dbPromise = null;
+let dbInstance = null;
 
-export function getDb() {
+export function isConnectionClosingError(err) {
+  if (!err) return false;
+  const name = String(err.name || '');
+  const msg = String(err.message || err).toLowerCase();
+  return (
+    name === 'InvalidStateError' ||
+    msg.includes('connection is closing') ||
+    msg.includes('database connection is closed') ||
+    msg.includes('has been closed')
+  );
+}
+
+export function resetDbConnection() {
+  dbInstance = null;
+  dbPromise = null;
+}
+
+function isDbConnectionAlive(db) {
+  if (!db) return false;
+  try {
+    const storeName = db.objectStoreNames.contains('settings')
+      ? 'settings'
+      : db.objectStoreNames[0];
+    if (!storeName) return false;
+    const probeTx = db.transaction([storeName], 'readonly');
+    probeTx.onabort = () => {};
+    probeTx.onerror = () => {};
+    probeTx.abort();
+    return true;
+  } catch (err) {
+    if (isConnectionClosingError(err)) return false;
+    return true;
+  }
+}
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  const probeOnResume = () => {
+    if (document.visibilityState && document.visibilityState !== 'visible') return;
+    if (dbInstance && !isDbConnectionAlive(dbInstance)) {
+      resetDbConnection();
+    }
+  };
+  document.addEventListener('visibilitychange', probeOnResume);
+  window.addEventListener('pageshow', probeOnResume);
+}
+
+export async function getDb() {
+  if (dbInstance) {
+    if (isDbConnectionAlive(dbInstance)) {
+      return dbInstance;
+    }
+    resetDbConnection();
+  }
+
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
@@ -59,8 +113,20 @@ export function getDb() {
 
       request.onsuccess = async (event) => {
         const db = event.target.result;
+        dbInstance = db;
+
+        const clearIfCurrent = () => {
+          if (dbInstance === db) {
+            resetDbConnection();
+          }
+        };
+
+        db.onclose = clearIfCurrent;
+        db.onerror = clearIfCurrent;
+
         // Si otra pestaña/PWA abre una versión más nueva, liberar esta conexión para no bloquear la actualización
         db.onversionchange = () => {
+          clearIfCurrent();
           try { db.close(); } catch (_) {}
           try { if (typeof window !== 'undefined') window.location.reload(); } catch (_) {}
         };
@@ -69,8 +135,12 @@ export function getDb() {
             navigator.storage.persist().catch(() => {});
           }
         } catch (_) {}
-        await checkAndSeedInitialData(db);
-        await migrateLegacyLocalStorageData(db);
+        try {
+          await checkAndSeedInitialData(db);
+          await migrateLegacyLocalStorageData(db);
+        } catch (initErr) {
+          console.warn('IndexedDB init/migration warning:', initErr);
+        }
         resolve(db);
       };
 
@@ -87,11 +157,26 @@ export function getDb() {
 
       request.onerror = (event) => {
         console.error('IndexedDB open error:', event.target.error);
+        resetDbConnection();
         reject(event.target.error);
       };
     });
   }
   return dbPromise;
+}
+
+export async function withDbRetry(operation) {
+  const db = await getDb();
+  try {
+    return await operation(db);
+  } catch (err) {
+    if (isConnectionClosingError(err)) {
+      resetDbConnection();
+      const freshDb = await getDb();
+      return await operation(freshDb);
+    }
+    throw err;
+  }
 }
 
 // Migración automática 100% compatible hacia atrás: pasa jornadas y recibos antiguos de localStorage a IndexedDB
@@ -866,8 +951,15 @@ export async function reorderRoute(ordersOrIds = []) {
 // -------------------------------------------------------------
 // PHOTOS (Stored directly as Blobs / Data URLs in IndexedDB)
 // -------------------------------------------------------------
+function formatTxError(err, fallbackMsg) {
+  if (!err) return new Error(fallbackMsg);
+  if (err.name === 'QuotaExceededError') {
+    return new Error('Almacenamiento del teléfono lleno. Libera espacio o exporta un backup y borra fotos antiguas.');
+  }
+  return err;
+}
+
 export async function addOrderPhoto(orderId, photoRecord) {
-  const db = await getDb();
   const newPhoto = {
     work_order_id: Number(orderId),
     filename: photoRecord.filename || `job-${Date.now()}-${Math.round(Math.random() * 1e6)}.jpg`,
@@ -877,29 +969,38 @@ export async function addOrderPhoto(orderId, photoRecord) {
     created_at: new Date().toISOString()
   };
 
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('job_photos', 'readwrite');
-    const store = tx.objectStore('job_photos');
-    const req = store.add(newPhoto);
+  return withDbRetry(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction('job_photos', 'readwrite');
+        const store = tx.objectStore('job_photos');
+        const req = store.add(newPhoto);
 
-    req.onsuccess = () => {
-      newPhoto.id = req.result;
-      resolve(newPhoto);
-    };
-    req.onerror = () => reject(req.error);
-  });
+        req.onsuccess = () => {
+          newPhoto.id = req.result;
+        };
+        req.onerror = () => reject(formatTxError(req.error, 'Error al guardar la foto'));
+        tx.oncomplete = () => resolve(newPhoto);
+        tx.onerror = () => reject(formatTxError(tx.error || req.error, 'Error en transacción al guardar la foto'));
+        tx.onabort = () => reject(formatTxError(tx.error || req.error, 'Transacción abortada al guardar la foto'));
+      })
+  );
 }
 
 export async function deletePhoto(photoId) {
-  const db = await getDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('job_photos', 'readwrite');
-    const store = tx.objectStore('job_photos');
-    const req = store.delete(Number(photoId));
+  return withDbRetry(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction('job_photos', 'readwrite');
+        const store = tx.objectStore('job_photos');
+        const req = store.delete(Number(photoId));
 
-    req.onsuccess = () => resolve({ success: true });
-    req.onerror = () => reject(req.error);
-  });
+        req.onerror = () => reject(formatTxError(req.error, 'Error al eliminar la foto'));
+        tx.oncomplete = () => resolve({ success: true });
+        tx.onerror = () => reject(formatTxError(tx.error || req.error, 'Error en transacción al eliminar la foto'));
+        tx.onabort = () => reject(formatTxError(tx.error || req.error, 'Transacción abortada al eliminar la foto'));
+      })
+  );
 }
 
 // -------------------------------------------------------------

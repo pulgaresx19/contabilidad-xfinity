@@ -38,6 +38,7 @@ export default function LiveCameraModal({
   const [flashActive, setFlashActive] = useState(false);
   const [toastMessage, setToastMessage] = useState(null);
   const [cameraError, setCameraError] = useState(null);
+  const [pendingRetryPhoto, setPendingRetryPhoto] = useState(null);
 
   // Reloj en tiempo real (se actualiza cada 500ms para mostrar segundero en vivo)
   const [currentTime, setCurrentTime] = useState(() => new Date());
@@ -52,6 +53,8 @@ export default function LiveCameraModal({
   const lastGeocodedCoordsRef = useRef(null);
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
+  const facingModeRef = useRef(facingMode);
+  facingModeRef.current = facingMode;
 
   const videoRef = useRef(null);
   const streamRef = useRef(null);
@@ -281,10 +284,19 @@ export default function LiveCameraModal({
     streamRef.current = activeStream;
     setStream(activeStream);
 
-    // Verificar soporte de linterna / flash
+    // Verificar soporte de linterna / flash y auto-recuperación si iOS mata el stream
     try {
       const track = activeStream.getVideoTracks()[0];
-      const capabilities = track.getCapabilities ? track.getCapabilities() : {};
+      if (track) {
+        track.onended = () => {
+          if (isOpenRef.current && document.visibilityState === 'visible') {
+            setTimeout(() => {
+              if (isOpenRef.current) startCameraStream(facingModeRef.current);
+            }, 350);
+          }
+        };
+      }
+      const capabilities = track?.getCapabilities ? track.getCapabilities() : {};
       setHasTorch(Boolean(capabilities.torch));
     } catch (e) {
       setHasTorch(false);
@@ -296,9 +308,10 @@ export default function LiveCameraModal({
     }
   }, []);
 
-  // Iniciar/detener cámara según apertura del modal
+  // Iniciar/detener cámara según apertura del modal y reanudar si iOS la cerró en segundo plano
   useEffect(() => {
     if (isOpen) {
+      setPendingRetryPhoto(null);
       startCameraStream(facingMode);
     } else {
       if (streamRef.current) {
@@ -307,9 +320,28 @@ export default function LiveCameraModal({
         setStream(null);
       }
       setTorchOn(false);
+      setPendingRetryPhoto(null);
+    }
+
+    const handleResumeCamera = () => {
+      if (!isOpenRef.current) return;
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      const currentTrack = streamRef.current?.getVideoTracks?.()[0];
+      if (!currentTrack || currentTrack.readyState !== 'live') {
+        startCameraStream(facingModeRef.current);
+      } else if (videoRef.current && videoRef.current.paused) {
+        videoRef.current.play().catch(() => {});
+      }
+    };
+
+    if (isOpen) {
+      document.addEventListener('visibilitychange', handleResumeCamera);
+      window.addEventListener('pageshow', handleResumeCamera);
     }
 
     return () => {
+      document.removeEventListener('visibilitychange', handleResumeCamera);
+      window.removeEventListener('pageshow', handleResumeCamera);
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
@@ -503,31 +535,58 @@ export default function LiveCameraModal({
         lastModified: Date.now()
       });
 
-      // 6. Entregar al padre para subir a la orden
+      // 6. Entregar al padre para subir a la orden (con respaldo en memoria por si falla el guardado)
+      await persistCapturedFile(stampedFile, category);
+    } catch (err) {
+      console.error('Error al capturar evidencia:', err);
+      alert('Error al capturar foto: ' + err.message);
+    } finally {
+      setCapturing(false);
+    }
+  };
+
+  const persistCapturedFile = async (stampedFile, targetCategory) => {
+    try {
       if (onPhotoSaved) {
-        await onPhotoSaved(stampedFile, category);
+        await onPhotoSaved(stampedFile, targetCategory);
       }
+      setPendingRetryPhoto(null);
 
       // Toast de éxito
-      setToastMessage(`✓ Foto de "${category}" guardada`);
+      setToastMessage(`✓ Foto de "${targetCategory}" guardada`);
       setTimeout(() => setToastMessage(null), 2500);
 
-      // 7. Auto-avanzar al siguiente paso pendiente inteligente si está habilitado
-      setLocalTakenCategories((prev) => new Set([...prev, category]));
-      if (autoAdvance && category !== 'Constancia No Realizado') {
+      // Auto-avanzar al siguiente paso pendiente inteligente si está habilitado
+      setLocalTakenCategories((prev) => new Set([...prev, targetCategory]));
+      if (autoAdvance && targetCategory !== 'Constancia No Realizado') {
         const currentPhotos = existingPhotos && existingPhotos.length > 0 ? existingPhotos : (order?.photos || []);
         const allKnownPhotos = [
           ...currentPhotos,
           ...Array.from(localTakenCategories).map(cat => ({ category: cat })),
-          { category }
+          { category: targetCategory }
         ];
-        const nextStepId = getNextPendingStep(allKnownPhotos, category);
+        const nextStepId = getNextPendingStep(allKnownPhotos, targetCategory);
         setCategory(nextStepId);
         if (onCategoryChange) onCategoryChange(nextStepId);
       }
+    } catch (saveErr) {
+      setPendingRetryPhoto({
+        file: stampedFile,
+        category: targetCategory,
+        error: saveErr?.message || 'Error al guardar en el dispositivo'
+      });
+      throw saveErr;
+    }
+  };
+
+  const handleRetryPendingSave = async () => {
+    if (!pendingRetryPhoto || capturing) return;
+    setCapturing(true);
+    try {
+      await persistCapturedFile(pendingRetryPhoto.file, pendingRetryPhoto.category);
     } catch (err) {
-      console.error('Error al capturar evidencia:', err);
-      alert('Error al capturar foto: ' + err.message);
+      console.error('Error al reintentar guardado:', err);
+      alert('Error al reintentar guardado: ' + err.message);
     } finally {
       setCapturing(false);
     }
@@ -590,25 +649,7 @@ export default function LiveCameraModal({
         lastModified: Date.now()
       });
 
-      if (onPhotoSaved) {
-        await onPhotoSaved(stampedFile, category);
-      }
-
-      setToastMessage(`✓ Foto de "${category}" guardada`);
-      setTimeout(() => setToastMessage(null), 2500);
-
-      setLocalTakenCategories((prev) => new Set([...prev, category]));
-      if (autoAdvance && category !== 'Constancia No Realizado') {
-        const currentPhotos = existingPhotos && existingPhotos.length > 0 ? existingPhotos : (order?.photos || []);
-        const allKnownPhotos = [
-          ...currentPhotos,
-          ...Array.from(localTakenCategories).map(cat => ({ category: cat })),
-          { category }
-        ];
-        const nextStepId = getNextPendingStep(allKnownPhotos, category);
-        setCategory(nextStepId);
-        if (onCategoryChange) onCategoryChange(nextStepId);
-      }
+      await persistCapturedFile(stampedFile, category);
     } catch (err) {
       alert('Error procesando foto: ' + err.message);
     } finally {
@@ -858,6 +899,35 @@ export default function LiveCameraModal({
       </div>
 
       {/* 4. Barra Inferior de Disparo y Acciones */}
+      {pendingRetryPhoto && (
+        <div className="relative z-30 px-4 py-2.5 bg-rose-950/95 border-t border-rose-500/40 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="h-4 w-4 text-rose-400 shrink-0" />
+            <p className="text-[11px] font-bold text-rose-100 truncate">
+              Foto de &quot;{pendingRetryPhoto.category}&quot; lista para reintentar
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPendingRetryPhoto(null)}
+              disabled={capturing}
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-slate-300 bg-white/10 hover:bg-white/15 cursor-pointer"
+            >
+              Descartar
+            </button>
+            <button
+              type="button"
+              onClick={handleRetryPendingSave}
+              disabled={capturing}
+              className="px-3 py-1.5 rounded-lg text-[11px] font-black text-slate-950 bg-amber-400 hover:bg-amber-300 active:scale-95 cursor-pointer"
+            >
+              {capturing ? 'Guardando...' : 'Reintentar'}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div
         className="relative z-20 px-4 pt-3 bg-gradient-to-t from-black via-black/95 to-transparent flex items-center justify-between gap-4 shrink-0"
         style={{

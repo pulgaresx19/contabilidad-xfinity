@@ -27,26 +27,25 @@ export function initApiAdapter() {
     if (url.startsWith('/uploads/')) {
       const filename = url.replace('/uploads/', '').split('?')[0];
       try {
-        const db = await localDb.getDb();
-
-        // Helper cursor search so we stop immediately upon finding the requested file
+        // Helper cursor search with automatic IDB reconnect retry
         const findInStore = (storeName, matcher) =>
-          new Promise((resolve) => {
-            try {
-              const tx = db.transaction(storeName, 'readonly');
-              const req = tx.objectStore(storeName).openCursor();
-              req.onsuccess = (ev) => {
-                const cursor = ev.target.result;
-                if (!cursor) return resolve(null);
-                const hit = matcher(cursor.value);
-                if (hit) return resolve(hit);
-                cursor.continue();
-              };
-              req.onerror = () => resolve(null);
-            } catch (_) {
-              resolve(null);
-            }
-          });
+          localDb.withDbRetry(
+            (db) =>
+              new Promise((resolve, reject) => {
+                const tx = db.transaction(storeName, 'readonly');
+                const req = tx.objectStore(storeName).openCursor();
+                req.onsuccess = (ev) => {
+                  const cursor = ev.target.result;
+                  if (!cursor) return resolve(null);
+                  const hit = matcher(cursor.value);
+                  if (hit) return resolve(hit);
+                  cursor.continue();
+                };
+                req.onerror = () => resolve(null);
+                tx.onabort = () => resolve(null);
+                tx.onerror = () => reject(tx.error);
+              })
+          ).catch(() => null);
 
         // 1a. Check dispatch_sheets first if path starts with sheets/
         if (filename.startsWith('sheets/')) {
