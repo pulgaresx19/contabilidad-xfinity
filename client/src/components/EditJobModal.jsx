@@ -9,6 +9,7 @@ import { geocodeAddressWithMapbox, searchAddressSuggestions } from '../utils/map
 import { calcOrderRate, normalizeRateCard, DEFAULT_RATE_CARD } from '../utils/rateUtils';
 import { formatAdjustmentReason } from '../utils/adjustmentUtils';
 import CompactSelect from './CompactSelect';
+import ZoomableImageViewer from './ZoomableImageViewer';
 
 const CABLE_TYPE_OPTIONS = [
   { value: 'RG-6', label: 'RG-6 (Coaxial Estándar)', shortLabel: 'RG-6 (Coaxial)' },
@@ -181,7 +182,7 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
   const [photos, setPhotos] = useState([]);
   const [deletedPhotoIds, setDeletedPhotoIds] = useState([]);
   const [loadingPhotos, setLoadingPhotos] = useState(false);
-  const [previewPhoto, setPreviewPhoto] = useState(null);
+  const [previewIndex, setPreviewIndex] = useState(null);
 
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -369,8 +370,8 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
     setDeletedPhotoIds(prev => [...prev, photoId]);
 
     // 3. Si estaba en preview de imagen completa, cerrarlo
-    if (previewPhoto) {
-      setPreviewPhoto(null);
+    if (previewIndex !== null) {
+      setPreviewIndex(null);
     }
   };
 
@@ -1056,7 +1057,7 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
                   return (
                     <div
                       key={photo.id || pIdx}
-                      onClick={() => setPreviewPhoto(photoSrc)}
+                      onClick={() => setPreviewIndex(pIdx)}
                       className="group relative aspect-square bg-[#0b1118] rounded-lg overflow-hidden border border-white/10 hover:border-cyan-400/60 transition cursor-pointer shadow-xs"
                     >
                       <img
@@ -1119,53 +1120,24 @@ export default function EditJobModal({ order, isOpen, onClose, onJobUpdated, onJ
         </div>
       </form>
 
-      {/* Lightbox / Visor de Fotos en Pantalla Completa (FOTO CENTRADA Y BOTONES DESPEGADOS) */}
-      {previewPhoto && (
-        <div
-          onClick={() => setPreviewPhoto(null)}
-          className="fixed inset-0 z-[80] bg-black/95 backdrop-blur-md flex flex-col items-center justify-between p-4 animate-fade-in select-none"
-          style={{
-            paddingTop: 'max(env(safe-area-inset-top, 0px) + 12px, 1rem)',
-            paddingBottom: 'max(env(safe-area-inset-bottom, 0px) + 16px, 1.25rem)'
-          }}
-        >
-          {/* Barra superior con botón X despejado en la esquina superior derecha sin tapar la foto */}
-          <div className="w-full flex items-center justify-end px-2 py-1 shrink-0 z-50">
-            <button
-              type="button"
-              onClick={() => setPreviewPhoto(null)}
-              className="p-2.5 rounded-full bg-slate-900/90 text-white hover:text-cyan-400 border border-white/20 shadow-2xl transition active:scale-90 cursor-pointer"
-              title="Cerrar visor de foto"
-            >
-              <X className="h-5 w-5 stroke-[2.5]" />
-            </button>
-          </div>
-
-          {/* Contenedor central: foto perfectamente centrada en el medio */}
-          <div 
-            className="flex-1 min-h-0 w-full flex items-center justify-center p-2"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <img
-              src={previewPhoto}
-              alt="Evidencia Ampliada"
-              className="max-h-[62dvh] sm:max-h-[68dvh] max-w-[92vw] sm:max-w-lg w-auto h-auto rounded-2xl object-contain border border-white/10 shadow-2xl"
-            />
-          </div>
-
-          {/* Botón inferior despegado abajo con margen prudente */}
-          <div className="shrink-0 pt-3 pb-1" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => setPreviewPhoto(null)}
-              className="px-6 py-2.5 bg-[#16202c] hover:bg-[#1e2b3b] text-white border border-white/15 rounded-xl text-xs font-bold transition shadow-xl active:scale-95 cursor-pointer flex items-center gap-2"
-            >
-              <X className="h-4 w-4" />
-              <span>Cerrar Foto</span>
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Lightbox / Visor de Fotos en Pantalla Completa con Navegación y Zoom */}
+      {previewIndex !== null && photos[previewIndex] && (() => {
+        const activePhoto = photos[previewIndex];
+        const activeSrc = activePhoto.photo_data || (activePhoto.filename ? `/uploads/${activePhoto.filename}` : activePhoto.url || activePhoto.src);
+        return (
+          <ZoomableImageViewer
+            src={activeSrc}
+            alt={activePhoto.category || `Foto ${previewIndex + 1}`}
+            title={activePhoto.category || `Foto ${previewIndex + 1}`}
+            counterLabel={`${previewIndex + 1} / ${photos.length}`}
+            hasPrev={previewIndex > 0}
+            hasNext={previewIndex < photos.length - 1}
+            onPrev={() => setPreviewIndex(prev => (prev !== null && prev > 0 ? prev - 1 : prev))}
+            onNext={() => setPreviewIndex(prev => (prev !== null && prev < photos.length - 1 ? prev + 1 : prev))}
+            onClose={() => setPreviewIndex(null)}
+          />
+        );
+      })()}
     </div>
   );
 }

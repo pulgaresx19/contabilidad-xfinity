@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X, Camera, Zap, ZapOff, RefreshCw, Check,
   AlertCircle, MapPin, Clock, Upload, Grid, Loader2
@@ -39,6 +40,7 @@ export default function LiveCameraModal({
   const [toastMessage, setToastMessage] = useState(null);
   const [cameraError, setCameraError] = useState(null);
   const [pendingRetryPhoto, setPendingRetryPhoto] = useState(null);
+  const [isVideoReady, setIsVideoReady] = useState(false);
 
   // Reloj en tiempo real (se actualiza cada 500ms para mostrar segundero en vivo)
   const [currentTime, setCurrentTime] = useState(() => new Date());
@@ -60,6 +62,8 @@ export default function LiveCameraModal({
   const streamRef = useRef(null);
   const watchIdRef = useRef(null);
   const isGeocodingRef = useRef(false);
+  const isStartingStreamRef = useRef(false);
+  const resumeTimerRef = useRef(null);
   const fallbackInputRef = useRef(null);
   const stepRefs = useRef({});
   const stepsContainerRef = useRef(null);
@@ -214,97 +218,108 @@ export default function LiveCameraModal({
 
   // 3. Iniciar Stream de Cámara (getUserMedia)
   const startCameraStream = useCallback(async (facing) => {
-    // Detener stream anterior si existe
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-      setStream(null);
-    }
+    if (isStartingStreamRef.current) return;
+    isStartingStreamRef.current = true;
+    setIsVideoReady(false);
 
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('unsupported');
-      return;
-    }
-
-    setCameraError(null);
-
-    // Detección de múltiples cámaras
     try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const videoDevices = devices.filter((d) => d.kind === 'videoinput');
-      setHasMultipleCameras(videoDevices.length > 1);
-    } catch (e) {}
-
-    // Intentar abrir cámara con máxima resolución ideal
-    const constraintsAttempts = [
-      {
-        video: {
-          facingMode: { ideal: facing },
-          width: { ideal: 1920, min: 1280 },
-          height: { ideal: 1080, min: 720 }
-        },
-        audio: false
-      },
-      {
-        video: { facingMode: facing },
-        audio: false
-      },
-      {
-        video: true,
-        audio: false
+      // Detener stream anterior si existe
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        setStream(null);
       }
-    ];
 
-    let activeStream = null;
-    let lastErr = null;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraError('unsupported');
+        return;
+      }
 
-    for (const constraints of constraintsAttempts) {
+      setCameraError(null);
+
+      // Detección de múltiples cámaras
       try {
-        activeStream = await navigator.mediaDevices.getUserMedia(constraints);
-        if (activeStream) break;
-      } catch (err) {
-        lastErr = err;
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoDevices = devices.filter((d) => d.kind === 'videoinput');
+        setHasMultipleCameras(videoDevices.length > 1);
+      } catch (e) {}
+
+      // Intentar abrir cámara con máxima resolución ideal
+      const constraintsAttempts = [
+        {
+          video: {
+            facingMode: { ideal: facing },
+            width: { ideal: 1920, min: 1280 },
+            height: { ideal: 1080, min: 720 }
+          },
+          audio: false
+        },
+        {
+          video: { facingMode: facing },
+          audio: false
+        },
+        {
+          video: true,
+          audio: false
+        }
+      ];
+
+      let activeStream = null;
+      let lastErr = null;
+
+      for (const constraints of constraintsAttempts) {
+        try {
+          activeStream = await navigator.mediaDevices.getUserMedia(constraints);
+          if (activeStream) break;
+        } catch (err) {
+          lastErr = err;
+        }
       }
-    }
 
-    if (!activeStream) {
-      console.warn('Could not acquire camera stream:', lastErr);
-      if (isOpenRef.current) {
-        setCameraError(lastErr?.name === 'NotAllowedError' ? 'permission_denied' : 'generic_error');
+      if (!activeStream) {
+        console.warn('Could not acquire camera stream:', lastErr);
+        if (isOpenRef.current) {
+          setCameraError(lastErr?.name === 'NotAllowedError' ? 'permission_denied' : 'generic_error');
+        }
+        return;
       }
-      return;
-    }
 
-    // Si el modal se cerró mientras se concedía la cámara, apagar el hardware de inmediato para evitar fugas
-    if (!isOpenRef.current) {
-      activeStream.getTracks().forEach((t) => t.stop());
-      return;
-    }
-
-    streamRef.current = activeStream;
-    setStream(activeStream);
-
-    // Verificar soporte de linterna / flash y auto-recuperación si iOS mata el stream
-    try {
-      const track = activeStream.getVideoTracks()[0];
-      if (track) {
-        track.onended = () => {
-          if (isOpenRef.current && document.visibilityState === 'visible') {
-            setTimeout(() => {
-              if (isOpenRef.current) startCameraStream(facingModeRef.current);
-            }, 350);
-          }
-        };
+      // Si el modal se cerró mientras se concedía la cámara, apagar el hardware de inmediato para evitar fugas
+      if (!isOpenRef.current) {
+        activeStream.getTracks().forEach((t) => t.stop());
+        return;
       }
-      const capabilities = track?.getCapabilities ? track.getCapabilities() : {};
-      setHasTorch(Boolean(capabilities.torch));
-    } catch (e) {
-      setHasTorch(false);
-    }
 
-    if (videoRef.current) {
-      videoRef.current.srcObject = activeStream;
-      videoRef.current.play().catch(() => {});
+      streamRef.current = activeStream;
+      setStream(activeStream);
+
+      // Verificar soporte de linterna / flash y auto-recuperación si iOS mata el stream
+      try {
+        const track = activeStream.getVideoTracks()[0];
+        if (track) {
+          track.onended = () => {
+            if (isOpenRef.current && document.visibilityState === 'visible') {
+              if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
+              resumeTimerRef.current = setTimeout(() => {
+                if (isOpenRef.current && document.visibilityState === 'visible') {
+                  startCameraStream(facingModeRef.current);
+                }
+              }, 350);
+            }
+          };
+        }
+        const capabilities = track?.getCapabilities ? track.getCapabilities() : {};
+        setHasTorch(Boolean(capabilities.torch));
+      } catch (e) {
+        setHasTorch(false);
+      }
+
+      if (videoRef.current) {
+        videoRef.current.srcObject = activeStream;
+        videoRef.current.play().catch(() => {});
+      }
+    } finally {
+      isStartingStreamRef.current = false;
     }
   }, []);
 
@@ -312,8 +327,13 @@ export default function LiveCameraModal({
   useEffect(() => {
     if (isOpen) {
       setPendingRetryPhoto(null);
+      setIsVideoReady(false);
       startCameraStream(facingMode);
     } else {
+      if (resumeTimerRef.current) {
+        clearTimeout(resumeTimerRef.current);
+        resumeTimerRef.current = null;
+      }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
@@ -321,16 +341,31 @@ export default function LiveCameraModal({
       }
       setTorchOn(false);
       setPendingRetryPhoto(null);
+      setIsVideoReady(false);
     }
 
     const handleResumeCamera = () => {
       if (!isOpenRef.current) return;
       if (document.visibilityState && document.visibilityState !== 'visible') return;
       const currentTrack = streamRef.current?.getVideoTracks?.()[0];
-      if (!currentTrack || currentTrack.readyState !== 'live') {
-        startCameraStream(facingModeRef.current);
-      } else if (videoRef.current && videoRef.current.paused) {
-        videoRef.current.play().catch(() => {});
+      const videoEl = videoRef.current;
+      const needsRestart =
+        !currentTrack ||
+        currentTrack.readyState !== 'live' ||
+        currentTrack.muted ||
+        !videoEl ||
+        videoEl.videoWidth === 0;
+
+      if (needsRestart) {
+        if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
+        // Esperar brevemente a que iOS libere el hardware tras volver de segundo plano para recuperar HD
+        resumeTimerRef.current = setTimeout(() => {
+          if (isOpenRef.current && (!document.visibilityState || document.visibilityState === 'visible')) {
+            startCameraStream(facingModeRef.current);
+          }
+        }, 280);
+      } else if (videoEl.paused) {
+        videoEl.play().catch(() => {});
       }
     };
 
@@ -342,6 +377,10 @@ export default function LiveCameraModal({
     return () => {
       document.removeEventListener('visibilitychange', handleResumeCamera);
       window.removeEventListener('pageshow', handleResumeCamera);
+      if (resumeTimerRef.current) {
+        clearTimeout(resumeTimerRef.current);
+        resumeTimerRef.current = null;
+      }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
@@ -421,10 +460,13 @@ export default function LiveCameraModal({
       let sourceImage = null;
 
       // 2. Intentar usar ImageCapture para resolución máxima nativa del sensor si está disponible y activo
-      if (window.ImageCapture && track && track.readyState === 'live') {
+      if (window.ImageCapture && track && track.readyState === 'live' && !track.muted) {
         try {
           const imageCapture = new window.ImageCapture(track);
-          const rawBlob = await imageCapture.takePhoto();
+          const rawBlob = await Promise.race([
+            imageCapture.takePhoto(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('takePhoto timeout')), 1200))
+          ]);
           if (rawBlob && rawBlob.size > 1000) {
             sourceImage = await new Promise((resolve, reject) => {
               const objUrl = URL.createObjectURL(rawBlob);
@@ -660,8 +702,8 @@ export default function LiveCameraModal({
 
   if (!isOpen) return null;
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black flex flex-col select-none overflow-hidden animate-fade-in">
+  const modalContent = (
+    <div className="fixed inset-0 z-[90] w-screen h-[100dvh] bg-black flex flex-col select-none overflow-hidden">
       {/* Input oculto para fallback a cámara del sistema o galería */}
       <input
         ref={fallbackInputRef}
@@ -806,14 +848,28 @@ export default function LiveCameraModal({
       </div>
 
       {/* 3. Área Central del Visor con el Stream y HUD en Tiempo Real */}
-      <div className="relative flex-1 bg-black overflow-hidden flex items-center justify-center">
+      <div className="relative flex-1 min-h-0 w-full bg-black overflow-hidden flex items-center justify-center">
         {/* Elemento Video del Stream en Vivo */}
         <video
           ref={videoRef}
           autoPlay
           playsInline
           muted
-          className="absolute inset-0 w-full h-full object-cover"
+          onLoadedMetadata={(e) => {
+            if (e.currentTarget.videoWidth > 0) setIsVideoReady(true);
+          }}
+          onCanPlay={(e) => {
+            if (e.currentTarget.videoWidth > 0) setIsVideoReady(true);
+          }}
+          onPlaying={(e) => {
+            if (e.currentTarget.videoWidth > 0) setIsVideoReady(true);
+          }}
+          onResize={(e) => {
+            if (e.currentTarget.videoWidth > 0) setIsVideoReady(true);
+          }}
+          className={`absolute inset-0 w-full h-full min-w-full min-h-full object-cover transition-opacity duration-150 ${
+            isVideoReady ? 'opacity-100' : 'opacity-0'
+          }`}
         />
 
         {/* Cuadrícula de Ayuda para Encuadre de Trabajo */}
@@ -997,4 +1053,6 @@ export default function LiveCameraModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }

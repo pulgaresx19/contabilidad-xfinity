@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import ShareReportModal from './ShareReportModal';
 import LiveCameraModal from './LiveCameraModal';
+import ZoomableImageViewer from './ZoomableImageViewer';
 import VisitedSiteToggle, { isMileageTrackingEnabled } from './VisitedSiteToggle';
 import { stampPhotoWithWatermark } from '../utils/watermark';
 import { formatCableType, getBoreInfo } from '../utils/remarkUtils';
@@ -31,7 +32,7 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState(null);
-  const [previewPhoto, setPreviewPhoto] = useState(null);
+  const [previewGallery, setPreviewGallery] = useState(null);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isLiveCameraOpen, setIsLiveCameraOpen] = useState(false);
   const [copiedReportText, setCopiedReportText] = useState(false);
@@ -63,6 +64,7 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
       setVisitedSite(true);
       setShowVisitedQuestion(isMileageTrackingEnabled());
       setError(null);
+      setPreviewGallery(null);
       setLocalReported(false);
       setConfirmingReactivate(false);
     }
@@ -79,6 +81,7 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
     setShowCancelPrompt(false);
     setCancelReason('');
     setError(null);
+    setPreviewGallery(null);
     setConfirmingReactivate(false);
     setLocalStatusOverride(null);
     setLocalPhotosOverride(null);
@@ -268,12 +271,12 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
     const nextPending = getNextPendingStep(remainingWorkPhotos);
     setCategory(nextPending);
 
-    // 3. Si la foto eliminada es la que está en preview pantalla completa, cerrarla
-    setPreviewPhoto(prev => {
+    // 3. Si la foto eliminada está en preview pantalla completa, actualizar o cerrar galería
+    setPreviewGallery(prev => {
       if (!prev) return null;
-      const targetPhoto = base.find(p => p.id === photoId || String(p.id) === String(photoId));
-      const targetSrc = targetPhoto ? (targetPhoto.photo_data || `/uploads/${targetPhoto.filename}`) : null;
-      return prev === targetSrc ? null : prev;
+      const filtered = prev.photos.filter(p => p.id !== photoId && String(p.id) !== String(photoId));
+      if (filtered.length === 0) return null;
+      return { photos: filtered, index: Math.min(prev.index, filtered.length - 1) };
     });
 
     try {
@@ -602,7 +605,7 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
                       {cancelPhotos.map((photo, idx) => (
                         <div
                           key={photo.id}
-                          onClick={() => setPreviewPhoto(photo.photo_data || `/uploads/${photo.filename}`)}
+                          onClick={() => setPreviewGallery({ photos: cancelPhotos, index: idx })}
                           className="group relative h-full aspect-[4/3] rounded-lg overflow-hidden border border-rose-500/40 shrink-0 bg-[#0e1622] cursor-pointer shadow-xs"
                         >
                           <img
@@ -867,10 +870,10 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
               ) : (
                 <div className="flex-1 min-h-[220px] sm:min-h-[250px] overflow-y-auto sleek-scroll p-2 bg-[#0d141e]/50 rounded-2xl border border-white/5">
                   <div className="grid grid-cols-3 gap-2">
-                    {workPhotos.map((photo) => (
+                    {workPhotos.map((photo, idx) => (
                       <div
                         key={photo.id}
-                        onClick={() => setPreviewPhoto(photo.photo_data || `/uploads/${photo.filename}`)}
+                        onClick={() => setPreviewGallery({ photos: workPhotos, index: idx })}
                         className="group relative bg-[#16202c] border border-white/10 hover:border-cyan-400/80 rounded-xl overflow-hidden aspect-video shadow-xs transition cursor-pointer"
                         title="Toca para ver la foto completa"
                       >
@@ -1031,53 +1034,24 @@ export default function PhotoModal({ order, isOpen, onClose, onPhotoUpdated, ini
         </div>
       </div>
 
-      {/* FULLSCREEN PHOTO PREVIEW MODAL (FOTO CENTRADA Y BOTONES DESPEGADOS) */}
-      {previewPhoto && (
-        <div
-          onClick={() => setPreviewPhoto(null)}
-          className="fixed inset-0 z-[80] bg-black/95 backdrop-blur-md flex flex-col items-center justify-between p-4 animate-fade-in select-none"
-          style={{
-            paddingTop: 'max(env(safe-area-inset-top, 0px) + 12px, 1rem)',
-            paddingBottom: 'max(env(safe-area-inset-bottom, 0px) + 16px, 1.25rem)'
-          }}
-        >
-          {/* Barra superior con botón X despejado en la esquina superior derecha sin tapar la foto */}
-          <div className="w-full flex items-center justify-end px-2 py-1 shrink-0 z-50">
-            <button
-              type="button"
-              onClick={() => setPreviewPhoto(null)}
-              className="p-2.5 rounded-full bg-slate-900/90 text-white hover:text-cyan-400 border border-white/20 shadow-2xl transition active:scale-90 cursor-pointer"
-              title="Cerrar foto"
-            >
-              <X className="h-5 w-5 stroke-[2.5]" />
-            </button>
-          </div>
-
-          {/* Contenedor central: foto perfectamente centrada en el medio */}
-          <div 
-            className="flex-1 min-h-0 w-full flex items-center justify-center p-2"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <img
-              src={previewPhoto}
-              alt="Evidencia Completa"
-              className="max-h-[62dvh] sm:max-h-[68dvh] max-w-[92vw] sm:max-w-lg w-auto h-auto rounded-2xl object-contain border border-white/10 shadow-2xl"
-            />
-          </div>
-
-          {/* Botón inferior despegado abajo con margen prudente */}
-          <div className="shrink-0 pt-3 pb-1" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => setPreviewPhoto(null)}
-              className="px-6 py-2.5 bg-[#16202c] hover:bg-[#1e2b3b] text-white border border-white/15 rounded-xl text-xs font-bold transition shadow-xl active:scale-95 cursor-pointer flex items-center gap-2"
-            >
-              <X className="h-4 w-4" />
-              <span>Cerrar Foto</span>
-            </button>
-          </div>
-        </div>
-      )}
+      {/* FULLSCREEN PHOTO PREVIEW MODAL CON NAVEGACIÓN ENTRE FOTOS Y ZOOM */}
+      {previewGallery && previewGallery.photos[previewGallery.index] && (() => {
+        const activePhoto = previewGallery.photos[previewGallery.index];
+        const activeSrc = activePhoto.photo_data || `/uploads/${activePhoto.filename}`;
+        return (
+          <ZoomableImageViewer
+            src={activeSrc}
+            alt={activePhoto.category || 'Evidencia Completa'}
+            title={activePhoto.category || 'Evidencia'}
+            counterLabel={`${previewGallery.index + 1} / ${previewGallery.photos.length}`}
+            hasPrev={previewGallery.index > 0}
+            hasNext={previewGallery.index < previewGallery.photos.length - 1}
+            onPrev={() => setPreviewGallery(prev => (prev && prev.index > 0 ? { ...prev, index: prev.index - 1 } : prev))}
+            onNext={() => setPreviewGallery(prev => (prev && prev.index < prev.photos.length - 1 ? { ...prev, index: prev.index + 1 } : prev))}
+            onClose={() => setPreviewGallery(null)}
+          />
+        );
+      })()}
 
       {/* MODAL DE REPORTE Y WHATSAPP COMPARTIDO */}
       <ShareReportModal

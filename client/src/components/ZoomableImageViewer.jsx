@@ -1,11 +1,16 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { X, ZoomIn, ZoomOut, RotateCcw, Maximize2 } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { X, ZoomIn, ZoomOut, ChevronLeft, ChevronRight } from 'lucide-react';
 
 export default function ZoomableImageViewer({
   src,
   alt = 'Foto',
   title = 'Visor de Imagen',
   onClose,
+  onPrev = null,
+  onNext = null,
+  hasPrev = false,
+  hasNext = false,
+  counterLabel = null,
   extraHeaderActions = null,
   extraFooterActions = null
 }) {
@@ -15,12 +20,28 @@ export default function ZoomableImageViewer({
   const dragStartRef = useRef({ x: 0, y: 0 });
   const touchStartDistRef = useRef(0);
   const lastTapRef = useRef(0);
+  const swipeStartRef = useRef(null);
 
   // Reset scale and position when src changes
   useEffect(() => {
     setScale(1);
     setPosition({ x: 0, y: 0 });
   }, [src]);
+
+  // Navegación con teclado (flechas y Escape)
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'ArrowLeft' && hasPrev && onPrev) {
+        onPrev();
+      } else if (e.key === 'ArrowRight' && hasNext && onNext) {
+        onNext();
+      } else if (e.key === 'Escape' && onClose) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [hasPrev, hasNext, onPrev, onNext, onClose]);
 
   const handleZoomIn = () => {
     setScale((prev) => Math.min(prev + 0.5, 4));
@@ -71,22 +92,33 @@ export default function ZoomableImageViewer({
     setIsDragging(false);
   };
 
-  // Touch handlers for mobile pinch and pan
+  // Touch handlers for mobile pinch, pan and horizontal swipe navigation
   const handleTouchStart = (e) => {
     if (e.touches.length === 2) {
       // Pinch start
+      swipeStartRef.current = null;
       const dist = Math.hypot(
         e.touches[0].clientX - e.touches[1].clientX,
         e.touches[0].clientY - e.touches[1].clientY
       );
       touchStartDistRef.current = dist;
-    } else if (e.touches.length === 1 && scale > 1) {
-      // Pan start
-      setIsDragging(true);
-      dragStartRef.current = {
-        x: e.touches[0].clientX - position.x,
-        y: e.touches[0].clientY - position.y
-      };
+    } else if (e.touches.length === 1) {
+      if (scale > 1) {
+        // Pan start
+        swipeStartRef.current = null;
+        setIsDragging(true);
+        dragStartRef.current = {
+          x: e.touches[0].clientX - position.x,
+          y: e.touches[0].clientY - position.y
+        };
+      } else {
+        // Posible swipe horizontal entre fotos
+        swipeStartRef.current = {
+          x: e.touches[0].clientX,
+          y: e.touches[0].clientY,
+          time: Date.now()
+        };
+      }
     }
     handleDoubleTap(e);
   };
@@ -94,6 +126,7 @@ export default function ZoomableImageViewer({
   const handleTouchMove = (e) => {
     if (e.touches.length === 2) {
       // Pinch zoom
+      swipeStartRef.current = null;
       const dist = Math.hypot(
         e.touches[0].clientX - e.touches[1].clientX,
         e.touches[0].clientY - e.touches[1].clientY
@@ -112,7 +145,20 @@ export default function ZoomableImageViewer({
     }
   };
 
-  const handleTouchEnd = () => {
+  const handleTouchEnd = (e) => {
+    if (swipeStartRef.current && scale === 1 && e.changedTouches && e.changedTouches.length === 1) {
+      const dx = e.changedTouches[0].clientX - swipeStartRef.current.x;
+      const dy = e.changedTouches[0].clientY - swipeStartRef.current.y;
+      const dt = Date.now() - swipeStartRef.current.time;
+      if (dt < 500 && Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        if (dx < 0 && hasNext && onNext) {
+          onNext();
+        } else if (dx > 0 && hasPrev && onPrev) {
+          onPrev();
+        }
+      }
+    }
+    swipeStartRef.current = null;
     setIsDragging(false);
     touchStartDistRef.current = 0;
   };
@@ -146,6 +192,11 @@ export default function ZoomableImageViewer({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2 min-w-0 text-white">
+          {counterLabel && (
+            <span className="text-[10px] font-mono font-bold text-cyan-300 bg-cyan-950/80 px-2 py-0.5 rounded-lg border border-cyan-500/30 shrink-0">
+              {counterLabel}
+            </span>
+          )}
           <span className="text-xs sm:text-sm font-black tracking-wide truncate font-mono">
             {title}
           </span>
@@ -181,6 +232,23 @@ export default function ZoomableImageViewer({
         onTouchEnd={handleTouchEnd}
         onWheel={handleWheel}
       >
+        {/* Botón Anterior */}
+        {hasPrev && onPrev && (
+          <button
+            type="button"
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onPrev();
+            }}
+            className="absolute left-2 sm:left-4 top-1/2 -translate-y-1/2 z-40 p-2 sm:p-2.5 rounded-full bg-slate-900/80 hover:bg-slate-800 text-white hover:text-cyan-300 border border-white/20 shadow-2xl transition active:scale-90 cursor-pointer"
+            title="Foto anterior"
+          >
+            <ChevronLeft className="h-5 w-5 stroke-[2.5]" />
+          </button>
+        )}
+
         <img
           src={src}
           alt={alt}
@@ -191,6 +259,23 @@ export default function ZoomableImageViewer({
           }}
           className="max-h-[72dvh] max-w-[95vw] sm:max-w-xl w-auto h-auto rounded-2xl object-contain shadow-2xl select-none pointer-events-auto"
         />
+
+        {/* Botón Siguiente */}
+        {hasNext && onNext && (
+          <button
+            type="button"
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onNext();
+            }}
+            className="absolute right-2 sm:right-4 top-1/2 -translate-y-1/2 z-40 p-2 sm:p-2.5 rounded-full bg-slate-900/80 hover:bg-slate-800 text-white hover:text-cyan-300 border border-white/20 shadow-2xl transition active:scale-90 cursor-pointer"
+            title="Siguiente foto"
+          >
+            <ChevronRight className="h-5 w-5 stroke-[2.5]" />
+          </button>
+        )}
       </div>
 
       {/* Barra de Controles Inferior (Zoom + / Zoom - / 1x / Extra) */}
